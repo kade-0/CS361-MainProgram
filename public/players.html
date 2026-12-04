@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Players - Multiplayer Service</title>
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <header class="nav">
+      <span>Multiplayer Service</span>
+      <nav>
+        <span id="username"></span> | <a href="/games">My Games</a> |
+        <a href="/logout">Log out</a>
+      </nav>
+    </header>
+    <main class="page">
+      <a class="back" id="back" href="/games">&larr; Back to game</a>
+      <h1 id="title">Players</h1>
+      <div id="banner" class="banner" hidden></div>
+      <div id="error" class="error" hidden></div>
+      <form class="filters" id="filters">
+        <input type="search" id="q" placeholder="Search by display name or email" maxlength="100" />
+        <select id="status">
+          <option value="">All statuses</option>
+          <option value="active">Active</option>
+          <option value="suspended">Suspended</option>
+        </select>
+        <button type="submit">Search</button>
+      </form>
+      <div id="content"></div>
+      <div class="pager" id="pager" hidden>
+        <button type="button" class="btn-secondary" id="prev">&larr; Previous</button>
+        <span id="page-info" class="meta"></span>
+        <button type="button" class="btn-secondary" id="next">Next &rarr;</button>
+      </div>
+    </main>
+    <dialog id="confirm-dialog">
+      <h2 id="confirm-title"></h2>
+      <p id="confirm-text"></p>
+      <div class="actions">
+        <button type="button" class="btn-danger" id="confirm-ok"></button>
+        <button type="button" class="btn-secondary" id="confirm-cancel">Cancel</button>
+      </div>
+    </dialog>
+    <script src="/app.js"></script>
+    <script>
+      const gameId = location.pathname.split("/")[2];
+      const $ = id => document.getElementById(id);
+      const state = { q: "", status: "", page: 1, pages: 1 };
+      let pending = null;
+      $("back").href = `/games/${gameId}`;
+      function showBanner(message) {
+        $("banner").textContent = "✓ " + message;
+        $("banner").hidden = !message;
+      }
+      function actionButtons(p) {
+        const toggle = p.status === "suspended"
+          ? `<button type="button" class="btn-secondary" data-act="unsuspend" data-id="${p.id}">Unsuspend</button>`
+          : `<button type="button" class="btn-secondary" data-act="suspend" data-id="${p.id}">Suspend</button>`;
+        return `${toggle} <button type="button" class="btn-danger" data-act="delete" data-id="${p.id}">Delete</button>`;
+      }
+      function render(data) {
+        state.pages = data.pages;
+        const content = $("content");
+        if (!data.players.length) {
+          content.innerHTML = `<div class="empty"><p>${state.q || state.status ? "No players match your search." : "No players have joined this game yet. Players appear here after they log in through your game and connect."}</p></div>`;
+        } else {
+          content.innerHTML = `<table>
+            <thead><tr><th>Display name</th><th>Email</th><th>Status</th><th>Joined</th><th>Last seen</th><th>Actions</th></tr></thead>
+            <tbody>${data.players.map(p => `<tr data-row="${p.id}">
+              <td>${esc(p.displayName)}</td><td>${esc(p.email)}</td>
+              <td><span class="tag ${esc(p.status)}">${esc(p.status)}</span></td>
+              <td>${formatDate(p.joinedAt)}</td><td>${formatDate(p.lastSeenAt)}</td>
+              <td>${actionButtons(p)}</td></tr>`).join("")}</tbody></table>`;
+        }
+        $("pager").hidden = data.total <= data.pageSize;
+        $("page-info").textContent = `Page ${data.page} of ${data.pages} (${data.total} players)`;
+        $("prev").disabled = data.page <= 1;
+        $("next").disabled = data.page >= data.pages;
+        window.players = Object.fromEntries(data.players.map(p => [p.id, p]));
+      }
+      // a failed load keeps the old table off the screen so nothing stale is acted on
+      async function load() {
+        showError("");
+        const params = new URLSearchParams({ q: state.q, status: state.status, page: state.page });
+        const { ok, data } = await api(`/api/games/${gameId}/players?${params}`);
+        if (!ok) {
+          $("content").innerHTML = "";
+          $("pager").hidden = true;
+          return showError(data.error || "Could not load players. Try again.");
+        }
+        render(data);
+      }
+      const CONFIRM = {
+        suspend: p => ({ title: "Suspend player?", text: `${p.displayName} will be disconnected and can't join your game until you unsuspend them.`, ok: "Suspend" }),
+        unsuspend: p => ({ title: "Unsuspend player?", text: `${p.displayName} will be able to join your game again.`, ok: "Unsuspend" }),
+        delete: p => ({ title: "Delete player?", text: `This removes all of ${p.displayName}'s data for this game and disconnects them. Their account itself is not deleted.`, ok: "Delete" })
+      };
+      function askConfirm(act, player) {
+        const c = CONFIRM[act](player);
+        $("confirm-title").textContent = c.title;
+        $("confirm-text").textContent = c.text;
+        $("confirm-ok").textContent = c.ok;
+        pending = { act, player };
+        $("confirm-dialog").showModal();
+      }
+      async function runAction() {
+        const { act, player } = pending;
+        $("confirm-dialog").close();
+        const url = `/api/games/${gameId}/players/${player.id}` + (act === "delete" ? "" : `/${act}`);
+        const { ok, data } = await api(url, { method: act === "delete" ? "DELETE" : "POST" });
+        if (!ok) return showError(data.error);
+        showBanner({ suspend: `${player.displayName} was suspended.`, unsuspend: `${player.displayName} was unsuspended.`, delete: `${player.displayName} was deleted.` }[act]);
+        load();
+      }
+      async function loadTitle() {
+        const { ok, data } = await api(`/api/games/${gameId}`);
+        if (!ok) return;
+        $("title").textContent = `Players: ${data.displayName}`;
+        document.title = `Players: ${data.displayName} - Multiplayer Service`;
+      }
+      $("filters").addEventListener("submit", e => {
+        e.preventDefault();
+        state.q = $("q").value.trim();
+        state.status = $("status").value;
+        state.page = 1;
+        showBanner("");
+        load();
+      });
+      $("prev").addEventListener("click", () => { state.page--; load(); });
+      $("next").addEventListener("click", () => { state.page++; load(); });
+      $("content").addEventListener("click", e => {
+        const act = e.target.dataset.act;
+        if (act) askConfirm(act, window.players[e.target.dataset.id]);
+      });
+      $("confirm-ok").addEventListener("click", runAction);
+      $("confirm-cancel").addEventListener("click", () => $("confirm-dialog").close());
+      loadTitle();
+      load();
+    </script>
+  </body>
+</html>

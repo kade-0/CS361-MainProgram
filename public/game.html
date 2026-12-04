@@ -17,7 +17,7 @@
     <main class="page">
       <a class="back" href="/games">&larr; Back to My Games</a>
       <div id="banner" class="banner" hidden></div>
-      <div id="not-found" hidden><p>Game not found.</p></div>
+      <div id="not-found" hidden><p id="not-found-text">Game not found.</p></div>
       <div id="details" hidden>
         <div class="title-row">
           <h1 id="game-name"></h1>
@@ -28,36 +28,34 @@
           <span>&check; 1 Register your game</span>
           <span id="step2"></span>
           <span id="step3"></span>
+          <a id="players-link" href="#">Manage players &rarr;</a>
         </div>
         <div class="cards">
           <section class="card">
             <h2>Connection details</h2>
-            <label for="api-key">API key</label>
-            <div class="field-row">
-              <input type="text" id="api-key" class="mono" readonly />
-              <button type="button" class="btn-outline" id="show-key">
-                Show
-              </button>
-              <button type="button" class="btn-outline" id="copy-key">
-                Copy
-              </button>
+            <div id="key-once" class="key-once" hidden>
+              <p><strong>Copy your API key now.</strong> For your security it is stored hashed and won't be shown again.</p>
+              <div class="field-row">
+                <input type="text" id="new-key" class="mono" readonly />
+                <button type="button" class="btn-outline" id="copy-key">Copy</button>
+              </div>
             </div>
+            <label for="key-hint">API key</label>
+            <input type="text" id="key-hint" class="mono" readonly />
+            <label for="game-id">Game ID</label>
+            <input type="text" id="game-id" class="mono" readonly />
             <label for="endpoint">Server endpoint</label>
             <div class="field-row">
               <input type="text" id="endpoint" class="mono" readonly />
-              <button type="button" class="btn-outline" id="copy-endpoint">
-                Copy
-              </button>
+              <button type="button" class="btn-outline" id="copy-endpoint">Copy</button>
             </div>
-            <button type="button" class="btn-secondary" id="regen-btn">
-              Regenerate API key
-            </button>
+            <button type="button" class="btn-secondary" id="regen-btn">Rotate API key</button>
           </section>
           <section class="card">
             <h2>Test connection</h2>
-            <p class="meta">
-              Opens a test client to your game's endpoint using your API key.
-            </p>
+            <p class="meta">Opens a test client to your game's endpoint using your API key.</p>
+            <label for="test-key">API key</label>
+            <input type="password" id="test-key" class="mono" placeholder="mps_..." />
             <button type="button" id="test-btn">Run test connection</button>
             <p id="test-status" class="status">Status: not tested yet</p>
             <details id="test-log-box" open hidden>
@@ -66,74 +64,134 @@
             </details>
           </section>
         </div>
-        <p class="meta">
-          Run the test connection here, or connect your own client to the server
-          endpoint above. Test sessions are free and end automatically after 60
-          seconds.
-        </p>
+        <div class="cards">
+          <section class="card">
+            <h2>Settings</h2>
+            <form id="settings">
+              <div id="error" class="error" hidden></div>
+              <label for="displayName">Display name</label>
+              <input type="text" id="displayName" maxlength="40" required />
+              <label for="description">Description</label>
+              <input type="text" id="description" maxlength="200" />
+              <label for="maxPlayers">Max players per lobby</label>
+              <select id="maxPlayers"></select>
+              <label class="check"><input type="checkbox" id="enabled" /> Enabled (players can join)</label>
+              <button type="submit">Save settings</button>
+            </form>
+          </section>
+          <section class="card">
+            <h2>Activity</h2>
+            <ul id="audit" class="audit"></ul>
+          </section>
+        </div>
+        <div class="cards">
+          <section class="card danger">
+            <h2>Delete game</h2>
+            <p class="meta">Revokes its API keys, disconnects every player and disables the game. This can't be undone.</p>
+            <button type="button" class="btn-danger" id="delete-btn">Delete game</button>
+          </section>
+        </div>
       </div>
     </main>
     <dialog id="regen-dialog">
-      <h2>Regenerate API key?</h2>
-      <p>
-        Your current key will stop working immediately. Any game client using it
-        will be disconnected until you update it with the new key.
-      </p>
+      <h2>Rotate API key?</h2>
+      <p>Your current key will stop working immediately. Any game client using it will be disconnected until you update it with the new key.</p>
       <div class="actions">
-        <button type="button" class="btn-danger" id="regen-confirm">
-          Regenerate key
-        </button>
-        <button type="button" class="btn-secondary" id="regen-cancel">
-          Cancel
-        </button>
+        <button type="button" class="btn-danger" id="regen-confirm">Rotate key</button>
+        <button type="button" class="btn-secondary" id="regen-cancel">Cancel</button>
       </div>
+    </dialog>
+    <dialog id="delete-dialog">
+      <form id="delete-form">
+        <h2>Delete this game?</h2>
+        <p>Type <strong id="delete-name"></strong> to confirm.</p>
+        <div id="delete-error" class="error" hidden></div>
+        <input type="text" id="delete-confirm" required />
+        <div class="actions">
+          <button type="submit" class="btn-danger">Delete game</button>
+          <button type="button" class="btn-secondary" id="delete-cancel">Cancel</button>
+        </div>
+      </form>
     </dialog>
     <script src="/app.js"></script>
     <script>
       const gameId = location.pathname.split("/").pop();
+      const $ = id => document.getElementById(id);
       let game;
-      let keyVisible = false;
-      function maskKey(key) {
-        return "•".repeat(12) + key.slice(-4);
-      }
+      let newKey = sessionStorage.getItem(`newKey:${gameId}`);
+      sessionStorage.removeItem(`newKey:${gameId}`);
+      const ACTIONS = {
+        "game.created": "registered the game",
+        "game.updated": "changed settings",
+        "game.key_rotated": "rotated the API key",
+        "game.deleted": "deleted the game",
+        "player.suspended": "suspended a player",
+        "player.unsuspended": "unsuspended a player",
+        "player.deleted": "deleted a player"
+      };
       function renderKey() {
-        document.getElementById("api-key").value = keyVisible
-          ? game.apiKey
-          : maskKey(game.apiKey);
-        document.getElementById("show-key").textContent = keyVisible
-          ? "Hide"
-          : "Show";
+        $("key-hint").value = game.keyHint ? "•".repeat(12) + game.keyHint : "No active key";
+        $("key-once").hidden = !newKey;
+        $("new-key").value = newKey || "";
+        if (newKey) $("test-key").value = newKey;
       }
       function renderSteps() {
-        document.getElementById("step2").textContent =
-          (game.keyCopied ? "✓" : "☐") + " 2 Copy your API key";
-        document.getElementById("step3").textContent =
-          (game.tested ? "✓" : "☐") + " 3 Run a test connection";
+        $("step2").textContent = (game.keyCopied ? "✓" : "☐") + " 2 Copy your API key";
+        $("step3").textContent = (game.tested ? "✓" : "☐") + " 3 Run a test connection";
+      }
+      function renderGame() {
+        document.title = `${game.name} - Multiplayer Service`;
+        $("game-name").textContent = game.displayName;
+        $("game-meta").textContent = `${game.enabled ? "Enabled" : "Disabled"} | Up to ${game.maxPlayers} players per lobby | Registered ${formatDate(game.createdAt)}`;
+        $("endpoint").value = game.endpoint;
+        $("game-id").value = game.gameId;
+        $("players-link").href = `/games/${gameId}/players`;
+        $("delete-name").textContent = game.name;
+        $("displayName").value = game.displayName;
+        $("description").value = game.description || "";
+        $("maxPlayers").value = game.maxPlayers;
+        $("enabled").checked = game.enabled;
+        renderKey();
+        renderSteps();
+      }
+      async function loadAudit() {
+        const { ok, data } = await api(`/api/games/${gameId}/audit`);
+        if (!ok) return;
+        $("audit").innerHTML = data.entries.map(e => `<li><strong>${esc(e.actor)}</strong> ${esc(ACTIONS[e.action] || e.action)}<br /><span class="meta">${esc(new Date(e.createdAt.replace(" ", "T") + "Z").toLocaleString())}</span></li>`).join("") || "<li class='meta'>No activity yet.</li>";
       }
       function logLine(text) {
         const time = new Date().toLocaleTimeString("en-GB");
-        document.getElementById("test-log").textContent += `${time} ${text}\n`;
+        $("test-log").textContent += `${time} ${text}\n`;
       }
       function setStatus(text, state) {
-        const status = document.getElementById("test-status");
-        status.textContent = text;
-        status.className = "status " + (state || "");
+        $("test-status").textContent = text;
+        $("test-status").className = "status " + (state || "");
       }
       function finishTest(ws, timer) {
         clearTimeout(timer);
-        document.getElementById("test-btn").disabled = false;
-        document.getElementById("test-btn").textContent = "Run again";
-        if (ws.readyState <= WebSocket.OPEN) ws.close(1000);
+        $("test-btn").disabled = false;
+        $("test-btn").textContent = "Run again";
+        if (ws && ws.readyState <= WebSocket.OPEN) ws.close(1000);
       }
-      function runTest() {
-        const button = document.getElementById("test-btn");
-        button.disabled = true;
-        document.getElementById("test-log").textContent = "";
-        document.getElementById("test-log-box").hidden = false;
+      const CLOSE_TEXT = {
+        4001: "Could not connect. Check that the API key is correct.",
+        4003: "Could not connect. The lobby is full.",
+        4007: "Could not connect. The game is disabled."
+      };
+      async function runTest() {
+        const key = $("test-key").value.trim();
+        if (!key) return setStatus("Paste your API key to run a test.", "fail");
+        $("test-btn").disabled = true;
+        $("test-log").textContent = "";
+        $("test-log-box").hidden = false;
         setStatus("Connecting...");
+        const ticket = await api(`/api/games/${gameId}/test-ticket`, { method: "POST" });
+        if (!ticket.ok) {
+          setStatus(ticket.data.error, "fail");
+          return finishTest(null);
+        }
         logLine("Opening connection");
-        const url = `${game.endpoint}?key=${encodeURIComponent(game.apiKey)}&test=1`;
-        const ws = new WebSocket(url);
+        const ws = new WebSocket(`${game.endpoint}?key=${encodeURIComponent(key)}&test=1&ticket=${ticket.data.ticket}`);
         let done = false;
         const timer = setTimeout(() => {
           if (done) return;
@@ -142,7 +200,7 @@
           setStatus("Could not connect. The server did not respond.", "fail");
           finishTest(ws, timer);
         }, 10000);
-        ws.onmessage = (e) => {
+        ws.onmessage = e => {
           const msg = JSON.parse(e.data);
           if (msg.type === "welcome") {
             logLine("API key accepted");
@@ -160,22 +218,17 @@
           }
           if (msg.type === "error") logLine(msg.message);
         };
-        ws.onclose = (e) => {
+        ws.onclose = e => {
           if (done) return;
           done = true;
           logLine(`Connection closed (code ${e.code})`);
-          const text =
-            e.code === 4003
-              ? "Could not connect. The session is full."
-              : "Could not connect. Check that the API key is correct.";
-          setStatus(text, "fail");
+          setStatus(CLOSE_TEXT[e.code] || "Could not connect.", "fail");
           finishTest(ws, timer);
         };
       }
       function showBanner(message) {
-        const banner = document.getElementById("banner");
-        banner.textContent = "✓ " + message;
-        banner.hidden = false;
+        $("banner").textContent = "✓ " + message;
+        $("banner").hidden = false;
       }
       async function copyText(text, button) {
         await navigator.clipboard.writeText(text);
@@ -183,56 +236,66 @@
         setTimeout(() => (button.textContent = "Copy"), 1500);
       }
       async function copyKey(e) {
-        await copyText(game.apiKey, e.target);
+        await copyText(newKey, e.target);
         if (game.keyCopied) return;
         await api(`/api/games/${gameId}/key-copied`, { method: "POST" });
         game.keyCopied = true;
         renderSteps();
       }
-      async function regenerateKey() {
-        const { data } = await api(`/api/games/${gameId}/regenerate-key`, {
-          method: "POST",
-        });
-        game.apiKey = data.apiKey;
+      async function rotateKey() {
+        const { ok, data } = await api(`/api/games/${gameId}/rotate-key`, { method: "POST" });
+        $("regen-dialog").close();
+        if (!ok) return showError(data.error);
+        newKey = data.apiKey;
+        game.keyHint = data.keyHint;
         game.keyCopied = false;
-        document.getElementById("regen-dialog").close();
         renderKey();
         renderSteps();
-        showBanner("API key regenerated.");
+        loadAudit();
+        showBanner("API key rotated. The old key no longer works.");
+      }
+      async function saveSettings(e) {
+        e.preventDefault();
+        showError("");
+        const body = { displayName: $("displayName").value, description: $("description").value, maxPlayers: Number($("maxPlayers").value), enabled: $("enabled").checked };
+        const { ok, data } = await api(`/api/games/${gameId}`, { method: "PATCH", body });
+        if (!ok) return showError(data.error);
+        game = { ...game, ...data };
+        renderGame();
+        loadAudit();
+        showBanner("Settings saved.");
+      }
+      async function deleteGame(e) {
+        e.preventDefault();
+        const { ok, data } = await api(`/api/games/${gameId}`, { method: "DELETE", body: { confirm: $("delete-confirm").value } });
+        if (ok) return location.href = "/games?deleted=1";
+        $("delete-error").textContent = data.error;
+        $("delete-error").hidden = false;
       }
       function setupEvents() {
-        const dialog = document.getElementById("regen-dialog");
-        document.getElementById("show-key").addEventListener("click", () => {
-          keyVisible = !keyVisible;
-          renderKey();
-        });
-        document.getElementById("copy-key").addEventListener("click", copyKey);
-        document
-          .getElementById("copy-endpoint")
-          .addEventListener("click", (e) => copyText(game.endpoint, e.target));
-        document
-          .getElementById("regen-btn")
-          .addEventListener("click", () => dialog.showModal());
-        document
-          .getElementById("regen-cancel")
-          .addEventListener("click", () => dialog.close());
-        document
-          .getElementById("regen-confirm")
-          .addEventListener("click", regenerateKey);
-        document.getElementById("test-btn").addEventListener("click", runTest);
+        for (let n = 2; n <= 16; n++) $("maxPlayers").add(new Option(n, n));
+        $("copy-key").addEventListener("click", copyKey);
+        $("copy-endpoint").addEventListener("click", e => copyText(game.endpoint, e.target));
+        $("regen-btn").addEventListener("click", () => $("regen-dialog").showModal());
+        $("regen-cancel").addEventListener("click", () => $("regen-dialog").close());
+        $("regen-confirm").addEventListener("click", rotateKey);
+        $("delete-btn").addEventListener("click", () => $("delete-dialog").showModal());
+        $("delete-cancel").addEventListener("click", () => $("delete-dialog").close());
+        $("delete-form").addEventListener("submit", deleteGame);
+        $("settings").addEventListener("submit", saveSettings);
+        $("test-btn").addEventListener("click", runTest);
       }
       async function loadGame() {
         const { ok, data } = await api(`/api/games/${gameId}`);
-        if (!ok) return (document.getElementById("not-found").hidden = false);
+        if (!ok) {
+          $("not-found-text").textContent = data.error;
+          $("not-found").hidden = false;
+          return;
+        }
         game = data;
-        document.title = `${game.name} - Multiplayer Service`;
-        document.getElementById("game-name").textContent = game.name;
-        document.getElementById("game-meta").textContent =
-          `Up to ${game.maxPlayers} players per session | Registered ${formatDate(game.createdAt)}`;
-        document.getElementById("endpoint").value = game.endpoint;
-        renderKey();
-        renderSteps();
-        document.getElementById("details").hidden = false;
+        renderGame();
+        loadAudit();
+        $("details").hidden = false;
         if (new URLSearchParams(location.search).has("registered")) {
           showBanner(`${game.name} was registered successfully.`);
           history.replaceState(null, "", location.pathname);

@@ -1,25 +1,34 @@
 const express = require("express");
+const fs = require("fs");
+const https = require("https");
 const path = require("path");
 const session = require("express-session");
 const SqliteStore = require("better-sqlite3-session-store")(session);
 const store = require("./db");
 const accounts = require("./accounts");
+const registration = require("./registration");
 const realtime = require("./realtime");
 
 const PORT = process.env.PORT || 3000;
 const PUBLIC_DIR = path.join(__dirname, "public");
 const SESSION_SECRET = process.env.SESSION_SECRET || "dev-only-secret-change-me";
-const GAME_LIMIT = 5;
-const WS_BASE_URL = process.env.WS_BASE_URL || `ws://localhost:${PORT}/play`;
+const { TLS_KEY_PATH, TLS_CERT_PATH } = process.env;
+const USE_TLS = !!(TLS_KEY_PATH && TLS_CERT_PATH);
 
 function sendPage(name) {
   return (req, res) => res.sendFile(path.join(PUBLIC_DIR, name));
 }
 
+// passes rejected promises from async handlers to the error handler
+
+function wrap(handler) {
+  return (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
+}
+
 // redirection functions
 
 function redirectHome(req, res) {
-  res.redirect(req.session.userId ? "/games" : "/login");
+  res.redirect(req.session.accessToken ? "/games" : "/login");
 }
 
 function rejectAuth(req, res) {
@@ -31,7 +40,7 @@ function rejectAuth(req, res) {
 // so a logout or password reset anywhere ends this session too
 
 async function requireAuth(req, res, next) {
-  if (!req.session.userId) return rejectAuth(req, res);
+  if (!req.session.accessToken) return rejectAuth(req, res);
   const result = await accounts.me(req.session.accessToken);
   if (result.status === 401 || result.status === 403) return req.session.destroy(() => rejectAuth(req, res));
   if (!result.ok) {
@@ -59,33 +68,30 @@ function forward(path, fields) {
   };
 }
 
-// session start function
+// passes a dashboard request for /api/games/... to the game registration service as /v1/games/...
 
-function startSession(req, res, userId, accessToken) {
+async function forwardGames(req, res) {
+  const body = ["GET", "HEAD"].includes(req.method) ? undefined : req.body;
+  const result = await registration.forDeveloper(req.method, "/v1" + req.originalUrl.slice(4), body, req.session.accessToken);
+  if (result.status === 204) return res.status(204).end();
+  res.status(result.status).json(result.data);
+}
+
+// developer session functions
+
+function startSession(req, res, accessToken) {
   req.session.regenerate(err => {
     if (err) return res.status(500).json({ error: "Something went wrong. Try again." });
-    req.session.userId = userId;
     req.session.accessToken = accessToken;
     res.json({ redirect: "/games" });
   });
 }
 
-// login handler function
-
 async function handleLogin(req, res) {
   const result = await accounts.post("/v1/auth/login", pick(req.body, ["email", "password"]), req.ip);
   if (!result.ok) return res.status(result.status).json(result.data);
-  let userId;
-  try {
-    userId = store.linkAccount(result.data.account);
-  } catch (err) {
-    console.error(err);
-    return res.status(500).json({ error: "Something went wrong. Try again." });
-  }
-  startSession(req, res, userId, result.data.accessToken);
+  startSession(req, res, result.data.accessToken);
 }
-
-// logout handler function
 
 async function handleLogout(req, res) {
   if (req.session.accessToken) await accounts.logout(req.session.accessToken);
@@ -95,81 +101,35 @@ async function handleLogout(req, res) {
   });
 }
 
-// current user handler function
-
 function handleMe(req, res) {
-  res.json({ id: req.session.userId, username: req.account.displayName, email: req.account.email });
+  res.json({ id: req.account.id, username: req.account.displayName, email: req.account.email });
 }
 
-// game response shape functions
+// player login for game clients (the sdk); answers with a token instead of a cookie
 
-function gameSummary(game) {
-  return { id: game.id, name: game.name, maxPlayers: game.max_players, createdAt: game.created_at };
+async function handlePlayerLogin(req, res) {
+  const result = await accounts.post("/v1/auth/login", pick(req.body, ["email", "password"]), req.ip);
+  if (!result.ok) return res.status(result.status).json(result.data);
+  const { accessToken, expiresAt, account } = result.data;
+  res.json({ accessToken, expiresAt, player: { id: account.id, displayName: account.displayName } });
 }
 
-function gameDetail(game) {
-  return { ...gameSummary(game), description: game.description, apiKey: game.api_key, endpoint: `${WS_BASE_URL}/${game.public_id}`, keyCopied: !!game.key_copied, tested: !!game.tested_at };
-}
-
-// game validation function
-
-function validateGame(userId, { name, description, maxPlayers }) {
-  const trimmed = (name || "").trim();
-  if (trimmed.length < 3 || trimmed.length > 40) return "Game name must be 3 to 40 characters.";
-  if (description && description.length > 200) return "Description must be 200 characters or less.";
-  if (!Number.isInteger(maxPlayers) || maxPlayers < 2 || maxPlayers > 16) return "Max players must be between 2 and 16.";
-  if (store.countGames(userId) >= GAME_LIMIT) return `You have reached the limit of ${GAME_LIMIT} games.`;
-  if (store.findGameByName(userId, trimmed)) return "You already have a game with this name.";
-  return null;
-}
-
-// game lookup function
-
-function loadGame(req, res, next) {
-  const game = store.findGame(req.session.userId, Number(req.params.id));
-  if (!game) return res.status(404).json({ error: "Game not found." });
-  req.game = game;
-  next();
-}
-
-// game handler functions
-
-function handleListGames(req, res) {
-  res.json({ games: store.listGames(req.session.userId).map(gameSummary), limit: GAME_LIMIT });
-}
-
-function handleCreateGame(req, res) {
-  const error = validateGame(req.session.userId, req.body);
-  if (error) return res.status(400).json({ error });
-  const id = store.createGame(req.session.userId, { name: req.body.name.trim(), description: (req.body.description || "").trim(), maxPlayers: req.body.maxPlayers });
-  res.status(201).json({ redirect: `/games/${id}?registered=1` });
-}
-
-function handleGetGame(req, res) {
-  res.json(gameDetail(req.game));
-}
-
-function handleRegenerateKey(req, res) {
-  const apiKey = store.regenerateApiKey(req.session.userId, req.game.id);
-  realtime.disconnectGame(req.game.public_id);
-  res.json({ apiKey });
-}
-
-function handleKeyCopied(req, res) {
-  store.markKeyCopied(req.session.userId, req.game.id);
-  res.status(204).end();
+async function handlePlayerLogout(req, res) {
+  const result = await accounts.logout((req.get("Authorization") || "").replace(/^Bearer /, ""));
+  if (result.status === 204) return res.status(204).end();
+  res.status(result.status).json(result.data);
 }
 
 // SQLite session store setup function
 
 function setupSQLiteSession(app) {
-  app.use(express.json());
+  app.use(express.json({ limit: "10kb" }));
   app.use(session({
     store: new SqliteStore({ client: store.db, expired: { clear: true, intervalMs: 15 * 60 * 1000 } }),
     secret: SESSION_SECRET,
     resave: false,
     saveUninitialized: false,
-    cookie: { httpOnly: true, sameSite: "lax", secure: process.env.NODE_ENV === "production", maxAge: 7 * 24 * 60 * 60 * 1000 }
+    cookie: { httpOnly: true, sameSite: "lax", secure: USE_TLS || process.env.NODE_ENV === "production", maxAge: 7 * 24 * 60 * 60 * 1000 }
   }));
   app.use(express.static(PUBLIC_DIR, { index: false }));
 }
@@ -184,28 +144,39 @@ function setupRoutes(app) {
   app.get("/games", requireAuth, sendPage("games.html"));
   app.get("/games/new", requireAuth, sendPage("register.html"));
   app.get("/games/:id(\\d+)", requireAuth, sendPage("game.html"));
-  app.get("/api/games", requireAuth, handleListGames);
-  app.post("/api/games", requireAuth, handleCreateGame);
-  app.get("/api/games/:id(\\d+)", requireAuth, loadGame, handleGetGame);
-  app.post("/api/games/:id(\\d+)/regenerate-key", requireAuth, loadGame, handleRegenerateKey);
-  app.post("/api/games/:id(\\d+)/key-copied", requireAuth, loadGame, handleKeyCopied);
-  app.post("/api/signup", forward("/v1/accounts", ["email", "password", "displayName"]));
-  app.post("/api/login", handleLogin);
-  app.post("/api/verify-email", forward("/v1/accounts/verify-email", ["token"]));
-  app.post("/api/verify-email/resend", forward("/v1/accounts/verify-email/resend", ["email"]));
-  app.post("/api/password-reset/request", forward("/v1/auth/password-reset/request", ["email"]));
-  app.post("/api/password-reset/check", forward("/v1/auth/password-reset/check", ["token"]));
-  app.post("/api/password-reset/confirm", forward("/v1/auth/password-reset/confirm", ["token", "newPassword"]));
+  app.get("/games/:id(\\d+)/players", requireAuth, sendPage("players.html"));
+  app.all(["/api/games", "/api/games/*"], requireAuth, wrap(forwardGames));
+  app.post("/api/signup", wrap(forward("/v1/accounts", ["email", "password", "displayName"])));
+  app.post("/api/login", wrap(handleLogin));
+  app.post("/api/verify-email", wrap(forward("/v1/accounts/verify-email", ["token"])));
+  app.post("/api/verify-email/resend", wrap(forward("/v1/accounts/verify-email/resend", ["email"])));
+  app.post("/api/password-reset/request", wrap(forward("/v1/auth/password-reset/request", ["email"])));
+  app.post("/api/password-reset/check", wrap(forward("/v1/auth/password-reset/check", ["token"])));
+  app.post("/api/password-reset/confirm", wrap(forward("/v1/auth/password-reset/confirm", ["token", "newPassword"])));
+  app.post("/api/players/register", wrap(forward("/v1/accounts", ["email", "password", "displayName"])));
+  app.post("/api/players/login", wrap(handlePlayerLogin));
+  app.post("/api/players/logout", wrap(handlePlayerLogout));
   app.get("/api/me", requireAuth, handleMe);
-  app.get("/logout", handleLogout);
+  app.get("/logout", wrap(handleLogout));
+  app.use((err, req, res, next) => {
+    if (err.type === "entity.parse.failed") return res.status(400).json({ error: "Request body must be valid JSON." });
+    console.error(err);
+    res.status(500).json({ error: "Something went wrong. Try again." });
+  });
+}
+
+function listen(app) {
+  const done = scheme => console.log(`Running at ${scheme}://localhost:${PORT}, using account service at ${accounts.ACCOUNT_SERVICE_URL} and game registration service at ${registration.REGISTRATION_SERVICE_URL}`);
+  if (!USE_TLS) return app.listen(PORT, () => done("http"));
+  const options = { key: fs.readFileSync(TLS_KEY_PATH), cert: fs.readFileSync(TLS_CERT_PATH), minVersion: "TLSv1.2" };
+  return https.createServer(options, app).listen(PORT, () => done("https"));
 }
 
 function startServer() {
   const app = express();
   setupSQLiteSession(app);
   setupRoutes(app);
-  const server = app.listen(PORT, () => console.log(`Running at http://localhost:${PORT}, using account service at ${accounts.ACCOUNT_SERVICE_URL}`));
-  realtime.attachRealtime(server);
+  realtime.attachRealtime(listen(app));
 }
 
 startServer();

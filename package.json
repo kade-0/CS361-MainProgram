@@ -6,7 +6,8 @@
   "scripts": {
     "start": "node server.js",
     "start:accounts": "npm --prefix account-service start",
-    "postinstall": "npm --prefix account-service install"
+    "start:registration": "npm --prefix game-registration-service start",
+    "postinstall": "npm --prefix account-service install && npm --prefix game-registration-service install"
   },
   "dependencies": {
     "better-sqlite3": "^13.2.0",

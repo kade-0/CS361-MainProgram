@@ -21,6 +21,7 @@
           >+ Register new game</a
         >
       </div>
+      <div id="banner" class="banner" hidden></div>
       <div id="content"></div>
     </main>
     <script src="/app.js"></script>
@@ -44,7 +45,7 @@
           .map(
             (g) => `
             <tr>
-            <td>${esc(g.name)}</td>
+            <td>${esc(g.name)}${g.enabled ? "" : ' <span class="tag">Disabled</span>'}</td>
             <td>${g.maxPlayers}</td>
             <td>${formatDate(g.createdAt)}</td>
             <td><a class="btn-outline" href="/games/${g.id}">View details</a></td>
@@ -58,6 +59,12 @@
           </table>
           <p class="usage">${games.length} of ${limit} games registered</p>`;
         document.getElementById("register-btn").hidden = false;
+      }
+      if (new URLSearchParams(location.search).has("deleted")) {
+        const banner = document.getElementById("banner");
+        banner.textContent = "✓ The game was deleted. Its API keys no longer work.";
+        banner.hidden = false;
+        history.replaceState(null, "", location.pathname);
       }
       async function loadGames() {
         const { data } = await api("/api/games");

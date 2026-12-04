@@ -1,21 +1,27 @@
 const crypto = require("crypto");
 const { WebSocketServer } = require("ws");
-const store = require("./db");
+const registration = require("./registration");
 
 const TEST_SESSION_MS = 60 * 1000;
 const HEARTBEAT_MS = 15 * 1000;
 const RESUME_WINDOW_MS = 30 * 1000;
 const MAX_BUFFERED = 100;
 const MAX_MESSAGE_BYTES = 16 * 1024;
+const FEED_POLL_MS = 2000;
 
 // close codes the client can read to know why it was disconnected
 
 const CLOSE = {
   BAD_KEY: 4001,
+  PLAYER_AUTH: 4002,
   ROOM_FULL: 4003,
   NOT_FOUND: 4004,
   KEY_REVOKED: 4005,
-  TEST_EXPIRED: 4008
+  PLAYER_SUSPENDED: 4006,
+  GAME_DISABLED: 4007,
+  TEST_EXPIRED: 4008,
+  PLAYER_REMOVED: 4009,
+  UNAVAILABLE: 4010
 };
 
 // rooms map a game's public id to its sessions, keyed by client id
@@ -32,17 +38,22 @@ function parseRequest(req) {
   return {
     publicId: match[1],
     key: url.searchParams.get("key") || req.headers["x-api-key"] || "",
+    token: (req.headers.authorization || "").replace(/^Bearer /, "") || url.searchParams.get("token") || "",
+    ticket: url.searchParams.get("ticket") || "",
     resume: url.searchParams.get("resume") || "",
     isTest: url.searchParams.get("test") === "1"
   };
 }
 
-// api key check function
+// admission; the game registration service checks the key, the game and the player.
+// returns { game, player, test } or { code, message } to reject with
 
-function keysMatch(given, expected) {
-  const a = Buffer.from(given);
-  const b = Buffer.from(expected);
-  return a.length === b.length && crypto.timingSafeEqual(a, b);
+async function admit(info) {
+  const result = await registration.connect({ gameId: info.publicId, key: info.key, playerToken: info.token, ticket: info.isTest ? info.ticket : undefined });
+  if (result.ok) return result.data;
+  const code = result.data && CLOSE[result.data.code];
+  if (!code) return { code: CLOSE.UNAVAILABLE, message: "The game service is unavailable. Try again shortly." };
+  return { code, message: result.data.error };
 }
 
 // message sending functions
@@ -76,11 +87,13 @@ function getRoom(publicId) {
   return rooms.get(publicId);
 }
 
-function createSession(room, game, ws) {
+function createSession(room, game, ws, player) {
   const session = {
     clientId: crypto.randomBytes(4).toString("hex"),
+    accountId: player.accountId,
+    displayName: player.displayName,
     token: crypto.randomBytes(24).toString("hex"),
-    publicId: game.public_id,
+    publicId: game.gameId,
     ws,
     buffer: [],
     timer: null,
@@ -117,21 +130,21 @@ function handleClose(session, ws, code) {
 
 // join functions
 
-function joinNewSession(ws, game) {
-  const room = getRoom(game.public_id);
-  if (room.size >= game.max_players) {
+function joinNewSession(ws, game, player) {
+  const room = getRoom(game.gameId);
+  if (room.size >= game.maxPlayers) {
     reject(ws, CLOSE.ROOM_FULL, "Session is full.");
     return null;
   }
-  const session = createSession(room, game, ws);
-  send(ws, { type: "welcome", clientId: session.clientId, resumeToken: session.token, resumed: false, players: room.size, maxPlayers: game.max_players });
-  broadcast(room, { type: "join", clientId: session.clientId, players: room.size }, session.clientId);
+  const session = createSession(room, game, ws, player);
+  send(ws, { type: "welcome", clientId: session.clientId, displayName: session.displayName, resumeToken: session.token, resumed: false, players: room.size, maxPlayers: game.maxPlayers });
+  broadcast(room, { type: "join", clientId: session.clientId, displayName: session.displayName, players: room.size }, session.clientId);
   return session;
 }
 
-function resumeSession(ws, game, token) {
+function resumeSession(ws, game, token, player) {
   const session = sessionsByToken.get(token);
-  if (!session || session.publicId !== game.public_id) return null;
+  if (!session || session.publicId !== game.gameId || session.accountId !== player.accountId) return null;
   const room = rooms.get(session.publicId);
   const old = session.ws;
   clearTimeout(session.timer);
@@ -139,7 +152,7 @@ function resumeSession(ws, game, token) {
   session.ws = ws;
   if (old) old.terminate();
   const missed = session.buffer.splice(0);
-  send(ws, { type: "welcome", clientId: session.clientId, resumeToken: session.token, resumed: true, players: room.size, maxPlayers: game.max_players, missed });
+  send(ws, { type: "welcome", clientId: session.clientId, displayName: session.displayName, resumeToken: session.token, resumed: true, players: room.size, maxPlayers: game.maxPlayers, missed });
   if (!old) broadcast(room, { type: "reconnected", clientId: session.clientId, players: room.size }, session.clientId);
   return session;
 }
@@ -160,23 +173,23 @@ function handleMessage(session, raw) {
 
 // connection handler function
 
-function handleConnection(ws, req) {
+async function handleConnection(ws, req) {
+  ws.isAlive = true;
+  ws.on("pong", () => ws.isAlive = true);
   const info = parseRequest(req);
-  const game = store.findGameByPublicId(info.publicId);
-  if (!game) return reject(ws, CLOSE.NOT_FOUND, "Game not found.");
-  if (!keysMatch(info.key, game.api_key)) return reject(ws, CLOSE.BAD_KEY, "Invalid API key.");
-  const session = (info.resume && resumeSession(ws, game, info.resume)) || joinNewSession(ws, game);
+  const admitted = await admit(info);
+  if (ws.readyState !== ws.OPEN) return;
+  if (!admitted.player) return reject(ws, admitted.code, admitted.message);
+  const { game, player } = admitted;
+  const session = (info.resume && resumeSession(ws, game, info.resume, player)) || joinNewSession(ws, game, player);
   if (!session) return;
-  if (info.isTest) {
-    store.markTested(game.id);
+  if (admitted.test) {
     const timer = setTimeout(() => {
       session.ended = true;
       ws.close(CLOSE.TEST_EXPIRED, "Test session ended.");
     }, TEST_SESSION_MS);
     ws.on("close", () => clearTimeout(timer));
   }
-  ws.isAlive = true;
-  ws.on("pong", () => ws.isAlive = true);
   ws.on("message", raw => handleMessage(session, raw));
   ws.on("close", code => handleClose(session, ws, code));
 }
@@ -194,16 +207,57 @@ function startHeartbeat(wss) {
   wss.on("close", () => clearInterval(timer));
 }
 
-// disconnects every client of a game, used when its api key is regenerated
+// ends sessions for good, with a close code the client treats as final
 
-function disconnectGame(publicId) {
-  const room = rooms.get(publicId);
-  if (!room) return;
-  [...room.values()].forEach(session => {
+function endSessions(sessions, reason, message, notify) {
+  sessions.forEach(session => {
     session.ended = true;
-    if (session.ws) reject(session.ws, CLOSE.KEY_REVOKED, "API key was regenerated.");
-    removeSession(session, false);
+    if (session.ws) reject(session.ws, CLOSE[reason], message);
+    removeSession(session, notify);
   });
+}
+
+// disconnects every client of a game, used when its key is rotated or the game is disabled or deleted
+
+function disconnectGame(publicId, reason, message) {
+  const room = rooms.get(publicId);
+  if (room) endSessions([...room.values()], reason, message, false);
+}
+
+// disconnects one player from a game, used when they are suspended or deleted
+
+function kickPlayer(publicId, accountId, reason, message) {
+  const room = rooms.get(publicId);
+  if (room) endSessions([...room.values()].filter(s => s.accountId === accountId), reason, message, true);
+}
+
+// change feed functions; key rotations, suspensions and disabled games reach live sessions within a poll or two
+
+const FEED_ACTIONS = {
+  "game.key_rotated": c => disconnectGame(c.gameId, "KEY_REVOKED", "API key was regenerated."),
+  "game.config": c => { if (!c.data.enabled) disconnectGame(c.gameId, "GAME_DISABLED", c.data.deleted ? "This game has been deleted." : "This game has been disabled."); },
+  "player.status": c => { if (c.data.status === "suspended") kickPlayer(c.gameId, c.data.accountId, "PLAYER_SUSPENDED", "You have been suspended from this game."); },
+  "player.deleted": c => kickPlayer(c.gameId, c.data.accountId, "PLAYER_REMOVED", "Your data for this game has been deleted.")
+};
+
+async function pollFeed(state) {
+  if (state.version === null) {
+    const latest = await registration.latestChange();
+    if (latest.ok) state.version = latest.data.latest;
+    return;
+  }
+  const result = await registration.changes(state.version);
+  if (!result.ok) return;
+  result.data.changes.forEach(c => {
+    if (FEED_ACTIONS[c.type]) FEED_ACTIONS[c.type](c);
+  });
+  state.version = result.data.latest;
+}
+
+function startFeed() {
+  const state = { version: null };
+  const tick = () => pollFeed(state).catch(err => console.error(err)).finally(() => setTimeout(tick, FEED_POLL_MS).unref());
+  tick();
 }
 
 // attaches the websocket server to the existing http server
@@ -212,10 +266,14 @@ function attachRealtime(server) {
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_MESSAGE_BYTES });
   server.on("upgrade", (req, socket, head) => {
     if (!parseRequest(req)) return socket.destroy();
-    wss.handleUpgrade(req, socket, head, ws => handleConnection(ws, req));
+    wss.handleUpgrade(req, socket, head, ws => handleConnection(ws, req).catch(err => {
+      console.error(err);
+      reject(ws, 1011, "Server error.");
+    }));
   });
   startHeartbeat(wss);
+  startFeed();
   return wss;
 }
 
-module.exports = { attachRealtime, disconnectGame };
+module.exports = { attachRealtime };

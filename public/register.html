@@ -83,7 +83,8 @@
         };
         const { ok, data } = await api("/api/games", { method: "POST", body });
         if (!ok) return showError(data.error);
-        location.href = data.redirect;
+        sessionStorage.setItem(`newKey:${data.id}`, data.apiKey);
+        location.href = `/games/${data.id}?registered=1`;
       }
       fillPlayerOptions();
       document.querySelector("form").addEventListener("submit", submitGame);

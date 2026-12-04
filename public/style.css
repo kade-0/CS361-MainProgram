@@ -345,3 +345,80 @@ button:disabled {
 .stack[hidden] {
   display: none;
 }
+.tag {
+  display: inline-block;
+  padding: 1px 8px;
+  border-radius: 10px;
+  background: #e5e7eb;
+  color: #374151;
+  font-size: 0.8rem;
+  font-weight: bold;
+}
+.tag.suspended {
+  background: #fdecea;
+  color: #b42318;
+}
+.tag.active {
+  background: #e7f6ec;
+  color: #1e7a3a;
+}
+.key-once {
+  border: 1px solid #e0a63c;
+  background: #fff8e6;
+  padding: 10px;
+  margin-bottom: 8px;
+}
+.key-once p {
+  margin: 0 0 8px;
+}
+.card form, dialog form {
+  display: flex;
+  flex-direction: column;
+}
+.check {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  font-weight: normal;
+}
+.audit {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  font-size: 0.9rem;
+}
+.audit li {
+  padding: 6px 0;
+  border-bottom: 1px solid #e5e7eb;
+}
+.danger {
+  border-color: #d93a2b;
+}
+.filters {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.filters input {
+  flex: 1;
+}
+.filters button, td button {
+  margin: 0;
+  padding: 6px 14px;
+}
+.pager {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  margin-top: 12px;
+}
+.pager button {
+  margin: 0;
+  padding: 6px 14px;
+}
+.card + .card {
+  margin-top: 0;
+}
+.cards + .cards {
+  margin-top: 20px;
+}

@@ -1,14 +1,40 @@
 using MultiplayerService.Client;
 
-// usage: <server endpoint> <api key>
-if (args.Length < 2)
+// usage: <server endpoint> <api key> <email> <password> [--register <display name>]
+if (args.Length < 4)
 {
-    Console.WriteLine("Usage: <server endpoint> <api key>");
-    Console.WriteLine("Example: ws://localhost:3000/play/g_8f3a21 mps_abc123");
+    Console.WriteLine("Usage: <server endpoint> <api key> <email> <password> [--register <display name>]");
+    Console.WriteLine("Example: ws://localhost:3000/play/g_8f3a21 mps_abc123 player@example.com my-long-password");
+    Console.WriteLine("Add --register \"Display Name\" to create the player account first.");
     return 1;
 }
 
-await using var client = new MultiplayerClient(args[0], args[1]);
+using var auth = MultiplayerAuth.FromEndpoint(args[0]);
+PlayerSession player;
+try
+{
+    if (args.Length >= 6 && args[4] == "--register")
+    {
+        Log(await auth.RegisterAsync(args[2], args[3], args[5]));
+        Log("Open the link in the email, then run this again without --register.");
+        return 0;
+    }
+    player = await auth.LoginAsync(args[2], args[3]);
+    Log($"Logged in as {player.DisplayName}");
+}
+catch (MultiplayerAuthException ex)
+{
+    Log($"Login failed: {ex.Message}");
+    foreach (var field in ex.Fields) Log($"  {field.Key}: {field.Value}");
+    return 1;
+}
+catch (HttpRequestException ex)
+{
+    Log($"Could not reach the server: {ex.Message}");
+    return 1;
+}
+
+await using var client = new MultiplayerClient(args[0], args[1], player.AccessToken);
 var stopped = new TaskCompletionSource();
 
 // lifecycle events
@@ -28,7 +54,7 @@ client.LatencyMeasured += t => Log($"Connected ({t.TotalMilliseconds:F0} ms roun
 client.ServerError += m => Log($"Server error: {m}");
 
 // other players
-client.PlayerJoined += e => Log($"Client {e.ClientId} joined ({e.Players} connected)");
+client.PlayerJoined += e => Log($"{e.DisplayName ?? e.ClientId} joined ({e.Players} connected)");
 client.PlayerLeft += e => Log($"Client {e.ClientId} left ({e.Players} connected)");
 client.PlayerConnectionLost += e => Log($"Client {e.ClientId} lost connection, holding their slot");
 client.PlayerReconnected += e => Log($"Client {e.ClientId} reconnected");

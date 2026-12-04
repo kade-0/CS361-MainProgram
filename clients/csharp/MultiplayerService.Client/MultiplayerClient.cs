@@ -12,6 +12,7 @@ public sealed class MultiplayerClient : IAsyncDisposable
 
     readonly string endpoint;
     readonly string apiKey;
+    readonly string playerToken;
     readonly MultiplayerClientOptions options;
     readonly Stopwatch clock = Stopwatch.StartNew();
     readonly SemaphoreSlim sendLock = new(1, 1);
@@ -45,10 +46,14 @@ public sealed class MultiplayerClient : IAsyncDisposable
     public int Players { get; private set; }
     public int MaxPlayers { get; private set; }
 
-    public MultiplayerClient(string endpoint, string apiKey, MultiplayerClientOptions? options = null)
+    public string? DisplayName { get; private set; }
+
+    // playerToken is the access token from MultiplayerAuth.LoginAsync
+    public MultiplayerClient(string endpoint, string apiKey, string playerToken, MultiplayerClientOptions? options = null)
     {
         this.endpoint = endpoint;
         this.apiKey = apiKey;
+        this.playerToken = playerToken;
         this.options = options ?? new MultiplayerClientOptions();
     }
 
@@ -132,6 +137,7 @@ public sealed class MultiplayerClient : IAsyncDisposable
         socket = new ClientWebSocket();
         socket.Options.KeepAliveInterval = options.KeepAliveInterval;
         socket.Options.KeepAliveTimeout = options.KeepAliveTimeout;
+        socket.Options.SetRequestHeader("Authorization", $"Bearer {playerToken}");
         try
         {
             await socket.ConnectAsync(BuildUri(), token);
@@ -250,6 +256,7 @@ public sealed class MultiplayerClient : IAsyncDisposable
     {
         resumeToken = msg.GetProperty("resumeToken").GetString();
         ClientId = msg.GetProperty("clientId").GetString();
+        DisplayName = msg.TryGetProperty("displayName", out var name) ? name.GetString() : null;
         Players = msg.GetProperty("players").GetInt32();
         MaxPlayers = msg.GetProperty("maxPlayers").GetInt32();
         var resumed = msg.GetProperty("resumed").GetBoolean();
@@ -302,7 +309,8 @@ public sealed class MultiplayerClient : IAsyncDisposable
     PlayerEventArgs PlayerArgs(JsonElement msg)
     {
         Players = msg.GetProperty("players").GetInt32();
-        return new PlayerEventArgs(msg.GetProperty("clientId").GetString()!, Players);
+        var name = msg.TryGetProperty("displayName", out var n) ? n.GetString() : null;
+        return new PlayerEventArgs(msg.GetProperty("clientId").GetString()!, Players, name);
     }
 
     async Task SendRawAsync(byte[] bytes, CancellationToken token)
