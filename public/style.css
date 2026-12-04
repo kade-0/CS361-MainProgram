@@ -328,3 +328,20 @@ button:disabled {
     grid-template-columns: 1fr;
   }
 }
+.error {
+  white-space: pre-line;
+}
+.notice {
+  background: #e7f6ec;
+  color: #1e7a3a;
+  border: 1px solid #b7e0c4;
+  padding: 10px;
+  border-radius: 4px;
+}
+.stack {
+  display: flex;
+  flex-direction: column;
+}
+.stack[hidden] {
+  display: none;
+}

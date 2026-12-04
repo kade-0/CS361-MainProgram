@@ -20,7 +20,7 @@
         <div class="panel orange">
           <h3>What does it cost?</h3>
           <p>
-            It's free. We store only your username, email, and a password hash,
+            It's free. We store only your display name, email, and a password hash,
             your privacy guaranteed!
           </p>
         </div>
@@ -28,19 +28,20 @@
       <form>
         <h1>Create your developer account</h1>
         <div id="error" class="error" hidden></div>
-        <label for="username">Username</label>
-        <input type="text" id="username" placeholder="kade" required />
+        <div id="notice" class="notice" hidden></div>
+        <label for="displayName">Display name</label>
+        <input type="text" id="displayName" placeholder="kade" maxlength="40" required />
         <label for="email">Email</label>
         <input type="email" id="email" placeholder="you@example.com" required />
         <details>
           <summary>Why we ask for your email</summary>
-          To identify your account and let you log in.
+          To identify your account and let you log in. We'll send a link to verify it.
         </details>
         <label for="password">Password</label>
-        <input type="password" id="password" minlength="8" required />
+        <input type="password" id="password" class="password" minlength="12" maxlength="256" required />
         <div class="row">
           <label><input type="checkbox" id="show" /> Show password</label>
-          <span>At least 8 characters</span>
+          <span>At least 12 characters</span>
         </div>
         <button type="submit">Create account</button>
         <a href="/login">Already have an account? Log in</a>
@@ -48,7 +49,7 @@
     </main>
     <script src="/auth.js"></script>
     <script>
-      setupForm("/api/signup", ["username", "email", "password"]);
+      setupForm("/api/signup", ["displayName", "email", "password"], { onDone: () => document.querySelector("form").reset() });
     </script>
   </body>
 </html>

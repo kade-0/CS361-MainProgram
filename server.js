@@ -3,12 +3,12 @@ const path = require("path");
 const session = require("express-session");
 const SqliteStore = require("better-sqlite3-session-store")(session);
 const store = require("./db");
+const accounts = require("./accounts");
 const realtime = require("./realtime");
 
 const PORT = process.env.PORT || 3000;
 const PUBLIC_DIR = path.join(__dirname, "public");
 const SESSION_SECRET = process.env.SESSION_SECRET || "dev-only-secret-change-me";
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const GAME_LIMIT = 5;
 const WS_BASE_URL = process.env.WS_BASE_URL || `ws://localhost:${PORT}/play`;
 
@@ -22,56 +22,73 @@ function redirectHome(req, res) {
   res.redirect(req.session.userId ? "/games" : "/login");
 }
 
-function requireAuth(req, res, next) {
-  if (req.session.userId) return next();
+function rejectAuth(req, res) {
   if (req.path.startsWith("/api/")) return res.status(401).json({ error: "Your session has expired. Log in again to continue." });
   res.redirect("/login?expired=1");
 }
 
-// signup validation function
+// checks the session's access token with the account service on every request,
+// so a logout or password reset anywhere ends this session too
 
-function validateSignup({ username, email, password }) {
-  if (!username || !username.trim()) return "Username is required.";
-  if (!email || !EMAIL_RE.test(email)) return "Enter a valid email address.";
-  if (!password || password.length < 8) return "Password must be at least 8 characters.";
-  if (store.findUserByUsername(username.trim())) return "Username is already taken.";
-  if (store.findUserByEmail(email.trim())) return "An account with this email already exists.";
-  return null;
+async function requireAuth(req, res, next) {
+  if (!req.session.userId) return rejectAuth(req, res);
+  const result = await accounts.me(req.session.accessToken);
+  if (result.status === 401 || result.status === 403) return req.session.destroy(() => rejectAuth(req, res));
+  if (!result.ok) {
+    if (req.path.startsWith("/api/")) return res.status(503).json(accounts.UNAVAILABLE);
+    return res.status(503).send(accounts.UNAVAILABLE.error);
+  }
+  req.account = result.data;
+  next();
+}
+
+// copies only the named fields from the request body
+
+function pick(body, fields) {
+  const out = {};
+  fields.forEach(f => { if (body && body[f] !== undefined) out[f] = body[f]; });
+  return out;
+}
+
+// passes a request straight through to the account service and sends back its answer
+
+function forward(path, fields) {
+  return async (req, res) => {
+    const result = await accounts.post(path, pick(req.body, fields), req.ip);
+    res.status(result.status).json(result.data);
+  };
 }
 
 // session start function
 
-function startSession(req, res, userId) {
+function startSession(req, res, userId, accessToken) {
   req.session.regenerate(err => {
     if (err) return res.status(500).json({ error: "Something went wrong. Try again." });
     req.session.userId = userId;
+    req.session.accessToken = accessToken;
     res.json({ redirect: "/games" });
   });
 }
 
-// signup handler function
-
-function handleSignup(req, res) {
-  const error = validateSignup(req.body);
-  if (error) return res.status(400).json({ error });
-  const id = store.createUser(req.body.username.trim(), req.body.email.trim(), req.body.password);
-  startSession(req, res, id);
-}
-
 // login handler function
 
-function handleLogin(req, res) {
-  const { email, password } = req.body;
-  const user = email && store.findUserByEmail(email.trim());
-  if (!user || !password || !store.verifyPassword(password, user.password_hash)) {
-    return res.status(401).json({ error: "Incorrect email or password." });
+async function handleLogin(req, res) {
+  const result = await accounts.post("/v1/auth/login", pick(req.body, ["email", "password"]), req.ip);
+  if (!result.ok) return res.status(result.status).json(result.data);
+  let userId;
+  try {
+    userId = store.linkAccount(result.data.account);
+  } catch (err) {
+    console.error(err);
+    return res.status(500).json({ error: "Something went wrong. Try again." });
   }
-  startSession(req, res, user.id);
+  startSession(req, res, userId, result.data.accessToken);
 }
 
 // logout handler function
 
-function handleLogout(req, res) {
+async function handleLogout(req, res) {
+  if (req.session.accessToken) await accounts.logout(req.session.accessToken);
   req.session.destroy(() => {
     res.clearCookie("connect.sid");
     res.redirect("/login");
@@ -81,7 +98,7 @@ function handleLogout(req, res) {
 // current user handler function
 
 function handleMe(req, res) {
-  res.json(store.findUserById(req.session.userId));
+  res.json({ id: req.session.userId, username: req.account.displayName, email: req.account.email });
 }
 
 // game response shape functions
@@ -161,6 +178,9 @@ function setupRoutes(app) {
   app.get("/", redirectHome);
   app.get("/login", sendPage("login.html"));
   app.get("/signup", sendPage("signup.html"));
+  app.get("/verify-email", sendPage("verify-email.html"));
+  app.get("/forgot-password", sendPage("forgot-password.html"));
+  app.get("/reset-password", sendPage("reset-password.html"));
   app.get("/games", requireAuth, sendPage("games.html"));
   app.get("/games/new", requireAuth, sendPage("register.html"));
   app.get("/games/:id(\\d+)", requireAuth, sendPage("game.html"));
@@ -169,8 +189,13 @@ function setupRoutes(app) {
   app.get("/api/games/:id(\\d+)", requireAuth, loadGame, handleGetGame);
   app.post("/api/games/:id(\\d+)/regenerate-key", requireAuth, loadGame, handleRegenerateKey);
   app.post("/api/games/:id(\\d+)/key-copied", requireAuth, loadGame, handleKeyCopied);
-  app.post("/api/signup", handleSignup);
+  app.post("/api/signup", forward("/v1/accounts", ["email", "password", "displayName"]));
   app.post("/api/login", handleLogin);
+  app.post("/api/verify-email", forward("/v1/accounts/verify-email", ["token"]));
+  app.post("/api/verify-email/resend", forward("/v1/accounts/verify-email/resend", ["email"]));
+  app.post("/api/password-reset/request", forward("/v1/auth/password-reset/request", ["email"]));
+  app.post("/api/password-reset/check", forward("/v1/auth/password-reset/check", ["token"]));
+  app.post("/api/password-reset/confirm", forward("/v1/auth/password-reset/confirm", ["token", "newPassword"]));
   app.get("/api/me", requireAuth, handleMe);
   app.get("/logout", handleLogout);
 }
@@ -179,7 +204,7 @@ function startServer() {
   const app = express();
   setupSQLiteSession(app);
   setupRoutes(app);
-  const server = app.listen(PORT, () => console.log(`Running at http://localhost:${PORT}`));
+  const server = app.listen(PORT, () => console.log(`Running at http://localhost:${PORT}, using account service at ${accounts.ACCOUNT_SERVICE_URL}`));
   realtime.attachRealtime(server);
 }
 

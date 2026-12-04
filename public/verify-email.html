@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Verify email - Multiplayer Service</title>
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <header>Multiplayer Service</header>
+    <main>
+      <section class="info">
+        <div class="panel blue">
+          <h3>Why verify?</h3>
+          <p>Verifying your email makes sure you can get password reset links. You can log in once it's done.</p>
+        </div>
+      </section>
+      <form>
+        <h1>Verify your email</h1>
+        <div id="error" class="error" hidden></div>
+        <div id="notice" class="notice" hidden></div>
+        <p id="checking" hidden>Checking your link...</p>
+        <div id="resend" class="stack" hidden>
+          <label for="email">Email</label>
+          <input type="email" id="email" placeholder="you@example.com" required />
+          <button type="submit">Send a new link</button>
+        </div>
+        <a href="/login">Back to log in</a>
+      </form>
+    </main>
+    <script src="/auth.js"></script>
+    <script>
+      const resend = document.getElementById("resend");
+      setupForm("/api/verify-email/resend", ["email"]);
+      async function verify(token) {
+        const checking = document.getElementById("checking");
+        checking.hidden = false;
+        history.replaceState(null, "", location.pathname);
+        const { ok, data } = await postJson("/api/verify-email", { token });
+        checking.hidden = true;
+        if (ok) return showNotice(data.message);
+        showError(errorText(data));
+        resend.hidden = false;
+      }
+      const token = hashToken();
+      if (token) verify(token);
+      else resend.hidden = false;
+    </script>
+  </body>
+</html>

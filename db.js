@@ -21,18 +21,38 @@ function initSchema() {
       UNIQUE (user_id, name)
     )
   `);
-  // Create the initial schema for our Database.
-  
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS users (
+  // users are local profiles linked to accounts in the account service
+  db.exec(usersTableSql("users"));
+  migrateLegacyUsers();
+  addColumnIfMissing("games", "tested_at", "TEXT");
+}
+
+function usersTableSql(name) {
+  return `
+    CREATE TABLE IF NOT EXISTS ${name} (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
-      username TEXT NOT NULL UNIQUE COLLATE NOCASE,
-      email TEXT NOT NULL UNIQUE COLLATE NOCASE,
-      password_hash TEXT NOT NULL,
+      account_id TEXT UNIQUE,
+      display_name TEXT NOT NULL,
+      email TEXT NOT NULL COLLATE NOCASE,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     )
-  `);
-  addColumnIfMissing("games", "tested_at", "TEXT");
+  `;
+}
+
+// rebuilds a users table from before the account service, keeping ids so games keep their owners.
+// old rows get linked to an account by email on their first login.
+
+function migrateLegacyUsers() {
+  const columns = db.prepare("PRAGMA table_info(users)").all();
+  if (!columns.some(c => c.name === "password_hash")) return;
+  db.pragma("foreign_keys = OFF");
+  db.transaction(() => {
+    db.exec(usersTableSql("users_new"));
+    db.exec("INSERT INTO users_new (id, display_name, email, created_at) SELECT id, username, email, created_at FROM users");
+    db.exec("DROP TABLE users");
+    db.exec("ALTER TABLE users_new RENAME TO users");
+  })();
+  db.pragma("foreign_keys = ON");
 }
 
 // adds a column to an existing table so older databases keep working
@@ -42,40 +62,22 @@ function addColumnIfMissing(table, column, type) {
   if (!columns.some(c => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
 }
 
-// simple password hashing and verification functions
-
-function hashPassword(password) {
-  const salt = crypto.randomBytes(16).toString("hex");
-  const hash = crypto.scryptSync(password, salt, 64).toString("hex");
-  return `${salt}:${hash}`;
-}
-
-function verifyPassword(password, stored) {
-  const [salt, hash] = stored.split(":");
-  const test = crypto.scryptSync(password, salt, 64);
-  return crypto.timingSafeEqual(test, Buffer.from(hash, "hex"));
-}
-
 // user query functions
 
-function findUserByEmail(email) {
-  return db.prepare("SELECT * FROM users WHERE email = ?").get(email);
-}
-
-function findUserByUsername(username) {
-  return db.prepare("SELECT * FROM users WHERE username = ?").get(username);
-}
-
 function findUserById(id) {
-  return db.prepare("SELECT id, username, email, created_at FROM users WHERE id = ?").get(id);
+  return db.prepare("SELECT id, account_id, display_name, email, created_at FROM users WHERE id = ?").get(id);
 }
 
-// user creation function
+// finds or creates the local user for an account and returns its id
 
-function createUser(username, email, password) {
-  const info = db.prepare("INSERT INTO users (username, email, password_hash) VALUES (?, ?, ?)").run(username, email, hashPassword(password));
-  return info.lastInsertRowid;
-}
+const linkAccount = db.transaction(({ id, email, displayName }) => {
+  const user = db.prepare("SELECT id FROM users WHERE account_id = ?").get(id) || db.prepare("SELECT id FROM users WHERE account_id IS NULL AND email = ?").get(email);
+  if (user) {
+    db.prepare("UPDATE users SET account_id = ?, email = ?, display_name = ? WHERE id = ?").run(id, email, displayName, user.id);
+    return user.id;
+  }
+  return db.prepare("INSERT INTO users (account_id, email, display_name) VALUES (?, ?, ?)").run(id, email, displayName).lastInsertRowid;
+});
 
 function newApiKey() {
   return "mps_" + crypto.randomBytes(24).toString("hex");
@@ -128,4 +130,4 @@ function markTested(id) {
 
 initSchema();
 
-module.exports = { db, findUserByEmail, findUserByUsername, findUserById, createUser, verifyPassword, listGames, countGames, findGame, findGameByName, createGame, regenerateApiKey, markKeyCopied, findGameByPublicId, markTested };
+module.exports = { db, findUserById, linkAccount, listGames, countGames, findGame, findGameByName, createGame, regenerateApiKey, markKeyCopied, findGameByPublicId, markTested };

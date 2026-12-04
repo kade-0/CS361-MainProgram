@@ -1,0 +1,4 @@
+[submodule "account-service"]
+	path = account-service
+	url = https://github.com/kade-0/CS361-TeamRepo.git
+	branch = accounts
