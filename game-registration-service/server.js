@@ -4,10 +4,12 @@ const https = require("https");
 const crypto = require("crypto");
 const store = require("./db");
 const accounts = require("./accounts");
+const { createClient } = require("./client");
 
 const PORT = process.env.PORT || 5000;
-const PLAY_URL = (process.env.PLAY_URL || "ws://localhost:3000/play").replace(/\/$/, "");
+const CONNECT_URL = (process.env.CONNECT_URL || "http://localhost:3000/api/play").replace(/\/$/, "");
 const SERVICE_TOKEN = process.env.SERVICE_TOKEN || "dev-only-service-token";
+const gameManager = createClient({ name: "game manager", baseUrl: (process.env.GAME_MANAGER_URL || "http://localhost:6100").replace(/\/$/, "") });
 const GAME_LIMIT = 5;
 const PLAYER_PAGE_SIZE = 20;
 const PLAYER_STATUSES = ["active", "suspended"];
@@ -59,11 +61,11 @@ function audit(req, action, game, target, details) {
 // response shape functions
 
 function gameSummary(game) {
-  return { id: game.id, name: game.name, displayName: game.display_name, maxPlayers: game.max_players, enabled: !!game.enabled, createdAt: game.created_at };
+  return { id: game.id, name: game.name, displayName: game.display_name, minPlayers: game.min_players, maxPlayers: game.max_players, matchTimeoutSeconds: game.match_timeout_seconds, enabled: !!game.enabled, createdAt: game.created_at };
 }
 
 function gameDetail(game) {
-  return { ...gameSummary(game), gameId: game.public_id, description: game.description, keyHint: store.keyHint(game.id), endpoint: `${PLAY_URL}/${game.public_id}`, keyCopied: !!game.key_copied, tested: !!game.tested_at, updatedAt: game.updated_at };
+  return { ...gameSummary(game), gameId: game.public_id, description: game.description, keyHint: store.keyHint(game.id), endpoint: `${CONNECT_URL}/${game.public_id}`, keyCopied: !!game.key_copied, tested: !!game.tested_at, updatedAt: game.updated_at };
 }
 
 function playerView(player) {
@@ -72,18 +74,24 @@ function playerView(player) {
 
 // validation functions
 
-function validateSettings({ displayName, description, maxPlayers, enabled }) {
+function validateSettings({ displayName, description, minPlayers, maxPlayers, matchTimeoutSeconds, enabled }) {
   if (typeof displayName !== "string" || !displayName.trim() || displayName.trim().length > 40) return "Display name must be 1 to 40 characters.";
   if (description !== undefined && description !== null && (typeof description !== "string" || description.length > 200)) return "Description must be 200 characters or less.";
   if (!Number.isInteger(maxPlayers) || maxPlayers < 2 || maxPlayers > 16) return "Max players must be between 2 and 16.";
+  if (!Number.isInteger(minPlayers) || minPlayers < 2 || minPlayers > maxPlayers) return "Min players must be between 2 and max players.";
+  if (!Number.isInteger(matchTimeoutSeconds) || matchTimeoutSeconds < 10 || matchTimeoutSeconds > 600) return "Match wait timeout must be between 10 and 600 seconds.";
   if (typeof enabled !== "boolean") return "Enabled must be true or false.";
   return null;
+}
+
+function createDefaults(body) {
+  return { minPlayers: body.minPlayers === undefined ? 2 : body.minPlayers, maxPlayers: body.maxPlayers, matchTimeoutSeconds: body.matchTimeoutSeconds === undefined ? 60 : body.matchTimeoutSeconds };
 }
 
 function validateGame(ownerId, body) {
   const name = typeof body.name === "string" ? body.name.trim() : "";
   if (name.length < 3 || name.length > 40) return "Game name must be 3 to 40 characters.";
-  const error = validateSettings({ displayName: body.displayName || name, description: body.description, maxPlayers: body.maxPlayers, enabled: true });
+  const error = validateSettings({ ...createDefaults(body), displayName: body.displayName || name, description: body.description, enabled: true });
   if (error) return error;
   if (store.countGames(ownerId) >= GAME_LIMIT) return `You have reached the limit of ${GAME_LIMIT} games.`;
   if (store.findGameByName(ownerId, name)) return "You already have a game with this name.";
@@ -119,7 +127,7 @@ function handleCreateGame(req, res) {
   const error = validateGame(req.account.id, req.body || {});
   if (error) return res.status(400).json({ error });
   const name = req.body.name.trim();
-  const { id, apiKey } = store.createGame(req.account.id, { name, displayName: (req.body.displayName || name).trim(), description: (req.body.description || "").trim(), maxPlayers: req.body.maxPlayers });
+  const { id, apiKey } = store.createGame(req.account.id, { ...createDefaults(req.body), name, displayName: (req.body.displayName || name).trim(), description: (req.body.description || "").trim() });
   const game = store.findGameById(id);
   audit(req, "game.created", game, null, { name, maxPlayers: game.max_players });
   res.status(201).json({ ...gameDetail(game), apiKey });
@@ -131,14 +139,14 @@ function handleGetGame(req, res) {
 
 function handleUpdateGame(req, res) {
   const before = req.game;
-  const settings = { displayName: before.display_name, description: before.description, maxPlayers: before.max_players, enabled: !!before.enabled, ...pick(req.body, ["displayName", "description", "maxPlayers", "enabled"]) };
+  const settings = { displayName: before.display_name, description: before.description, minPlayers: before.min_players, maxPlayers: before.max_players, matchTimeoutSeconds: before.match_timeout_seconds, enabled: !!before.enabled, ...pick(req.body, ["displayName", "description", "minPlayers", "maxPlayers", "matchTimeoutSeconds", "enabled"]) };
   const error = validateSettings(settings);
   if (error) return res.status(400).json({ error });
   settings.displayName = settings.displayName.trim();
   settings.description = (settings.description || "").trim();
   const game = store.updateGame(before.id, settings);
   const changed = {};
-  [["display_name", "displayName"], ["description", "description"], ["max_players", "maxPlayers"], ["enabled", "enabled"]].forEach(([col, key]) => {
+  [["display_name", "displayName"], ["description", "description"], ["min_players", "minPlayers"], ["max_players", "maxPlayers"], ["match_timeout_seconds", "matchTimeoutSeconds"], ["enabled", "enabled"]].forEach(([col, key]) => {
     if (before[col] !== game[col]) changed[key] = { from: before[col], to: game[col] };
   });
   audit(req, "game.updated", game, null, changed);
@@ -210,8 +218,8 @@ function handleDeletePlayer(req, res) {
   res.status(204).end();
 }
 
-// realtime admission; checks the key, the game and the player in one call.
-// answers 200 with the game and player, or an error with a code the realtime server maps to a close code
+// introduction; checks the key, the game and the player, then introduces the client to the game manager.
+// answers with the game manager's address and a single use ticket, or an error with a specific code
 
 function deny(res, status, code, error) {
   res.status(status).json({ code, error });
@@ -223,7 +231,7 @@ function useTestTicket(ticket, game) {
   return !!entry && entry.gameId === game.id && entry.expires > Date.now();
 }
 
-async function handleConnect(req, res) {
+async function handleIntroduce(req, res) {
   const { gameId, key, playerToken, ticket } = req.body || {};
   if (!store.findGameByPublicId(gameId)) return deny(res, 404, "NOT_FOUND", "Game not found.");
   const game = store.findGameByKey(gameId, key);
@@ -233,14 +241,20 @@ async function handleConnect(req, res) {
   if (ticket) {
     if (!useTestTicket(ticket, game)) return deny(res, 401, "PLAYER_AUTH", "Test ticket is invalid or expired.");
     store.markTested(game.id);
-    return res.json({ game: config, player: { accountId: null, displayName: "Test client" }, test: true });
+    return introduce(res, { game: config, player: { accountId: null, displayName: "Test client" }, test: true });
   }
   const result = await accounts.me(playerToken);
   if (result.status === 401 || result.status === 403) return deny(res, 401, "PLAYER_AUTH", "Log in as a player to join.");
   if (!result.ok) return deny(res, 503, "UNAVAILABLE", "Player login is unavailable. Try again shortly.");
   const player = store.upsertPlayer(game.id, result.data);
   if (player.status === "suspended") return deny(res, 403, "PLAYER_SUSPENDED", "You have been suspended from this game.");
-  res.json({ game: config, player: { accountId: player.account_id, displayName: player.display_name }, test: false });
+  introduce(res, { game: config, player: { accountId: player.account_id, displayName: player.display_name }, accessToken: playerToken, test: false });
+}
+
+async function introduce(res, body) {
+  const result = await gameManager.request("POST", "/internal/v1/sessions", { body, token: SERVICE_TOKEN });
+  if (!result.ok) return deny(res, 503, "UNAVAILABLE", "The game manager is unavailable. Try again shortly.");
+  res.json(result.data);
 }
 
 // change feed handler functions
@@ -276,7 +290,7 @@ function setupRoutes(app) {
   app.post("/v1/games/:id(\\d+)/players/:playerId(\\d+)/suspend", player, setPlayerStatus("suspended"));
   app.post("/v1/games/:id(\\d+)/players/:playerId(\\d+)/unsuspend", player, setPlayerStatus("active"));
   app.delete("/v1/games/:id(\\d+)/players/:playerId(\\d+)", player, handleDeletePlayer);
-  app.post("/internal/v1/connect", requireService, wrap(handleConnect));
+  app.post("/internal/v1/introduce", requireService, wrap(handleIntroduce));
   app.get("/internal/v1/changes", requireService, handleChanges);
   app.get("/internal/v1/games/:gameId", requireService, handleGameConfig);
   app.use((req, res) => res.status(404).json({ error: "Not found." }));

@@ -15,18 +15,10 @@ function forDeveloper(method, path, body, token) {
   return client.request(method, path, { body, token });
 }
 
-// realtime server requests, sent with the shared service token
+// game client introductions, sent with the shared service token
 
-function connect(body) {
-  return client.request("POST", "/internal/v1/connect", { body, token: SERVICE_TOKEN });
+function introduce(body) {
+  return client.request("POST", "/internal/v1/introduce", { body, token: SERVICE_TOKEN });
 }
 
-function changes(after) {
-  return client.request("GET", `/internal/v1/changes?after=${after}&limit=500`, { token: SERVICE_TOKEN });
-}
-
-function latestChange() {
-  return client.request("GET", "/internal/v1/changes?latest=1", { token: SERVICE_TOKEN });
-}
-
-module.exports = { REGISTRATION_SERVICE_URL: client.baseUrl, forDeveloper, connect, changes, latestChange };
+module.exports = { REGISTRATION_SERVICE_URL: client.baseUrl, forDeveloper, introduce };

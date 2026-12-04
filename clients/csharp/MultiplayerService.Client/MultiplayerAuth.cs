@@ -16,11 +16,11 @@ public sealed class MultiplayerAuth : IDisposable
         http = new HttpClient { BaseAddress = new Uri(baseUrl.TrimEnd('/') + "/"), Timeout = TimeSpan.FromSeconds(15) };
     }
 
-    // finds the website address from a game endpoint, like ws://localhost:3000/play/g_8f3a21
+    // finds the website address from a game's connect endpoint, like http://localhost:3000/api/play/g_8f3a21
     public static MultiplayerAuth FromEndpoint(string endpoint)
     {
         var uri = new Uri(endpoint);
-        var scheme = uri.Scheme == "wss" ? "https" : "http";
+        var scheme = uri.Scheme is "https" or "wss" ? "https" : "http";
         return new MultiplayerAuth($"{scheme}://{uri.Authority}");
     }
 

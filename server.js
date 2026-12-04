@@ -7,7 +7,6 @@ const SqliteStore = require("better-sqlite3-session-store")(session);
 const store = require("./db");
 const accounts = require("./accounts");
 const registration = require("./registration");
-const realtime = require("./realtime");
 
 const PORT = process.env.PORT || 3000;
 const PUBLIC_DIR = path.join(__dirname, "public");
@@ -74,6 +73,19 @@ async function forwardGames(req, res) {
   const body = ["GET", "HEAD"].includes(req.method) ? undefined : req.body;
   const result = await registration.forDeveloper(req.method, "/v1" + req.originalUrl.slice(4), body, req.session.accessToken);
   if (result.status === 204) return res.status(204).end();
+  res.status(result.status).json(result.data);
+}
+
+// game client introduction; the sdk posts here with the api key and player token,
+// and gets back the game manager's address and a single use ticket
+
+async function handlePlay(req, res) {
+  const result = await registration.introduce({
+    gameId: req.params.gameId,
+    key: req.get("X-Api-Key") || "",
+    playerToken: (req.get("Authorization") || "").replace(/^Bearer /, ""),
+    ticket: req.body && typeof req.body.ticket === "string" ? req.body.ticket : undefined
+  });
   res.status(result.status).json(result.data);
 }
 
@@ -153,6 +165,7 @@ function setupRoutes(app) {
   app.post("/api/password-reset/request", wrap(forward("/v1/auth/password-reset/request", ["email"])));
   app.post("/api/password-reset/check", wrap(forward("/v1/auth/password-reset/check", ["token"])));
   app.post("/api/password-reset/confirm", wrap(forward("/v1/auth/password-reset/confirm", ["token", "newPassword"])));
+  app.post("/api/play/:gameId", wrap(handlePlay));
   app.post("/api/players/register", wrap(forward("/v1/accounts", ["email", "password", "displayName"])));
   app.post("/api/players/login", wrap(handlePlayerLogin));
   app.post("/api/players/logout", wrap(handlePlayerLogout));
@@ -176,7 +189,7 @@ function startServer() {
   const app = express();
   setupSQLiteSession(app);
   setupRoutes(app);
-  realtime.attachRealtime(listen(app));
+  listen(app);
 }
 
 startServer();

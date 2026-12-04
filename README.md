@@ -8,13 +8,14 @@ Accounts are handled by the account service in the `account-service` submodule. 
 
 ## Services
 
-- **Website** (this folder, port 3000): developer pages, the realtime game server, and player sign up and login for the SDK.
+- **Website** (this folder, port 3000): developer pages, player sign up and login for the SDK, and the connect endpoint game clients start from.
 - **Account service** (`account-service` submodule, port 4000): accounts, login, email verification and password reset.
 - **Game registration service** (`game-registration-service`, port 5000): games, API keys, settings, player moderation, the audit log and the change feed. See its README.
+- **Game manager service** (`game-manager-service`, port 6100): the persistent connection for game clients, matchmaking pools, lobbies and message relay. See its README for the protocol.
 
 ## Installing dependencies
 
-To install the dependencies run `npm install`. This also installs both services' dependencies.
+To install the dependencies run `npm install`. This also installs every service's dependencies.
 
 ## To run the Website/Server
 
@@ -23,8 +24,11 @@ Run each in its own terminal:
 ```
 npm run start:accounts
 npm run start:registration
+npm run start:manager
 npm start
 ```
+
+To wipe all local data (accounts, games, players, sessions and emails), run `reset-state.bat`. It stops the services first.
 
 Verification and password reset emails are written to `account-service/mail/` unless SMTP is set up (see `account-service/README.md`).
 
@@ -48,12 +52,14 @@ Players sign up and log in through the SDK. The website passes these requests to
 - `POST /api/players/login` with `email`, `password`. Returns `accessToken`.
 - `POST /api/players/logout` with `Authorization: Bearer <accessToken>`.
 
-Game clients connect to the game endpoint with the API key (`?key=` or `X-Api-Key`) and the player's token (`Authorization: Bearer`). The realtime server asks the game registration service whether to let them in, and reads its change feed every 2 seconds to disconnect players when a key is rotated, a game is disabled or deleted, or a player is suspended or deleted.
-
-Close codes: 4001 bad API key, 4002 not logged in, 4003 lobby full, 4004 game not found, 4005 key rotated, 4006 suspended, 4007 game disabled, 4008 test ended, 4009 player deleted, 4010 a service is unavailable (retry).
+Game clients connect by posting to the game's connect endpoint (`POST /api/play/<gameId>` with `X-Api-Key` and the player's token). The website passes this to the game registration service, which checks the key, game and player and introduces the client to the game manager. The client then holds one WebSocket to the game manager. See `game-manager-service/README.md`.
 
 ## To run the test client
 
-`dotnet run -- <endpoint> <api_key> <email> <password>` from `clients/csharp/TestClient`, or use an IDE with those arguments.
+`dotnet run -- <connect endpoint> <api_key> <email> <password>` from `clients/csharp/TestClient`, or use an IDE with those arguments. The connect endpoint is shown on the game's page. The client logs in, joins the matchmaking pool and lets you chat once matched. Type `/drop` to test resuming.
 
 To create the player account first, add `--register "Display Name"`, then open the link in the email.
+
+## Godot shooter
+
+`clients/godot-shooter` is a small multiplayer 3D shooter built on the SDK. See its README.

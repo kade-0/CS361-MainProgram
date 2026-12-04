@@ -1,0 +1,146 @@
+[gd_scene format=3 uid="uid://cafmmfx3iulu3"]
+
+[ext_resource type="Script" uid="uid://dj5ulqn2vu5sx" path="res://Main.cs" id="1"]
+[ext_resource type="PackedScene" path="res://Player.tscn" id="2"]
+[ext_resource type="PackedScene" path="res://RemotePlayer.tscn" id="3"]
+[ext_resource type="PackedScene" path="res://Ball.tscn" id="4"]
+
+[sub_resource type="BoxShape3D" id="floor_shape"]
+size = Vector3(60, 1, 60)
+
+[sub_resource type="StandardMaterial3D" id="floor_material"]
+albedo_color = Color(0.35, 0.38, 0.35, 1)
+
+[sub_resource type="PlaneMesh" id="floor_mesh"]
+material = SubResource("floor_material")
+size = Vector2(60, 60)
+
+[sub_resource type="ProceduralSkyMaterial" id="sky_material"]
+
+[sub_resource type="Sky" id="sky"]
+sky_material = SubResource("sky_material")
+
+[sub_resource type="Environment" id="environment"]
+background_mode = 2
+sky = SubResource("sky")
+ambient_light_source = 3
+
+[node name="Main" type="Node3D" unique_id=691177975]
+script = ExtResource("1")
+RemotePlayerScene = ExtResource("3")
+BallScene = ExtResource("4")
+
+[node name="Floor" type="StaticBody3D" parent="." unique_id=278120515]
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="Floor" unique_id=1140933575]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.5, 0)
+shape = SubResource("floor_shape")
+
+[node name="Mesh" type="MeshInstance3D" parent="Floor" unique_id=883155437]
+mesh = SubResource("floor_mesh")
+
+[node name="Sun" type="DirectionalLight3D" parent="." unique_id=49883730]
+transform = Transform3D(0.866025, -0.383022, 0.321394, 0, 0.642788, 0.766044, -0.5, -0.663414, 0.55667, 0, 10, 0)
+shadow_enabled = true
+
+[node name="WorldEnvironment" type="WorldEnvironment" parent="." unique_id=35327803]
+environment = SubResource("environment")
+
+[node name="Player" parent="." unique_id=465503979 instance=ExtResource("2")]
+
+[node name="UI" type="CanvasLayer" parent="." unique_id=1434075349]
+
+[node name="Hud" type="Label" parent="UI" unique_id=1135092605]
+unique_name_in_owner = true
+offset_left = 16.0
+offset_top = 12.0
+
+[node name="Feed" type="Label" parent="UI" unique_id=1145044782]
+unique_name_in_owner = true
+offset_left = 16.0
+offset_top = 64.0
+
+[node name="Crosshair" type="Label" parent="UI" unique_id=340681089]
+anchors_preset = 8
+anchor_left = 0.5
+anchor_top = 0.5
+anchor_right = 0.5
+anchor_bottom = 0.5
+offset_left = -4.0
+offset_top = -12.0
+text = "+"
+
+[node name="Menu" type="CenterContainer" parent="UI" unique_id=827886982]
+unique_name_in_owner = true
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+
+[node name="Panel" type="PanelContainer" parent="UI/Menu" unique_id=419884011]
+custom_minimum_size = Vector2(460, 0)
+layout_mode = 2
+
+[node name="Margin" type="MarginContainer" parent="UI/Menu/Panel" unique_id=43731256]
+layout_mode = 2
+theme_override_constants/margin_left = 16
+theme_override_constants/margin_top = 16
+theme_override_constants/margin_right = 16
+theme_override_constants/margin_bottom = 16
+
+[node name="Box" type="VBoxContainer" parent="UI/Menu/Panel/Margin" unique_id=1430784304]
+layout_mode = 2
+theme_override_constants/separation = 6
+
+[node name="Title" type="Label" parent="UI/Menu/Panel/Margin/Box" unique_id=1416406150]
+layout_mode = 2
+text = "Godot Shooter"
+horizontal_alignment = 1
+
+[node name="EmailLabel" type="Label" parent="UI/Menu/Panel/Margin/Box" unique_id=939023161]
+layout_mode = 2
+text = "Player email"
+
+[node name="Email" type="LineEdit" parent="UI/Menu/Panel/Margin/Box" unique_id=1625443663]
+unique_name_in_owner = true
+layout_mode = 2
+placeholder_text = "player@example.com"
+
+[node name="PasswordLabel" type="Label" parent="UI/Menu/Panel/Margin/Box" unique_id=1956130244]
+layout_mode = 2
+text = "Password"
+
+[node name="Password" type="LineEdit" parent="UI/Menu/Panel/Margin/Box" unique_id=914312071]
+unique_name_in_owner = true
+layout_mode = 2
+placeholder_text = "12 characters or more"
+secret = true
+
+[node name="NameLabel" type="Label" parent="UI/Menu/Panel/Margin/Box" unique_id=1792435883]
+layout_mode = 2
+text = "If registering, a username"
+
+[node name="DisplayName" type="LineEdit" parent="UI/Menu/Panel/Margin/Box" unique_id=1462462020]
+unique_name_in_owner = true
+layout_mode = 2
+placeholder_text = "Player"
+
+[node name="LoginButton" type="Button" parent="UI/Menu/Panel/Margin/Box" unique_id=1820529112]
+layout_mode = 2
+text = "Log in and play"
+
+[node name="RegisterButton" type="Button" parent="UI/Menu/Panel/Margin/Box" unique_id=1700161554]
+layout_mode = 2
+text = "Register player"
+
+[node name="OfflineButton" type="Button" parent="UI/Menu/Panel/Margin/Box" unique_id=628055627]
+layout_mode = 2
+text = "Play offline"
+
+[node name="Status" type="Label" parent="UI/Menu/Panel/Margin/Box" unique_id=358724194]
+unique_name_in_owner = true
+layout_mode = 2
+autowrap_mode = 3
+
+[connection signal="pressed" from="UI/Menu/Panel/Margin/Box/LoginButton" to="." method="OnLoginPressed"]
+[connection signal="pressed" from="UI/Menu/Panel/Margin/Box/RegisterButton" to="." method="OnRegisterPressed"]
+[connection signal="pressed" from="UI/Menu/Panel/Margin/Box/OfflineButton" to="." method="OnOfflinePressed"]

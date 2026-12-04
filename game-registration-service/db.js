@@ -26,6 +26,8 @@ function initSchema() {
       deleted_at TEXT
     )
   `);
+  addColumnIfMissing("games", "min_players", "INTEGER NOT NULL DEFAULT 2");
+  addColumnIfMissing("games", "match_timeout_seconds", "INTEGER NOT NULL DEFAULT 60");
   db.exec("CREATE UNIQUE INDEX IF NOT EXISTS games_owner_name ON games (owner_id, name) WHERE deleted_at IS NULL");
   db.exec(`
     CREATE TABLE IF NOT EXISTS api_keys (
@@ -76,6 +78,10 @@ function initSchema() {
   `);
 }
 
+function addColumnIfMissing(table, column, type) {
+  if (!db.prepare(`PRAGMA table_info(${table})`).all().some(c => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+}
+
 // api key functions; only a sha-256 hash of each key is stored
 
 function newApiKey() {
@@ -108,7 +114,7 @@ function keyHint(gameId) {
 // change feed functions
 
 function gameConfig(game) {
-  return { gameId: game.public_id, displayName: game.display_name, maxPlayers: game.max_players, enabled: !!game.enabled && !game.deleted_at, deleted: !!game.deleted_at, updatedAt: game.updated_at };
+  return { gameId: game.public_id, displayName: game.display_name, minPlayers: game.min_players, maxPlayers: game.max_players, matchTimeoutSeconds: game.match_timeout_seconds, enabled: !!game.enabled && !game.deleted_at, deleted: !!game.deleted_at, updatedAt: game.updated_at };
 }
 
 function recordChange(type, publicId, payload) {
@@ -158,16 +164,16 @@ function findGameByKey(publicId, key) {
 
 // creates a game and its first key; the plain key is returned once and never stored
 
-const createGame = db.transaction((ownerId, { name, displayName, description, maxPlayers }) => {
+const createGame = db.transaction((ownerId, { name, displayName, description, minPlayers, maxPlayers, matchTimeoutSeconds }) => {
   const publicId = newPublicId();
-  const id = db.prepare("INSERT INTO games (public_id, owner_id, name, display_name, description, max_players) VALUES (?, ?, ?, ?, ?, ?)").run(publicId, ownerId, name, displayName, description || null, maxPlayers).lastInsertRowid;
+  const id = db.prepare("INSERT INTO games (public_id, owner_id, name, display_name, description, min_players, max_players, match_timeout_seconds) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").run(publicId, ownerId, name, displayName, description || null, minPlayers, maxPlayers, matchTimeoutSeconds).lastInsertRowid;
   const apiKey = issueKey(id);
   recordChange("game.config", publicId, gameConfig(findGameById(id)));
   return { id, apiKey };
 });
 
-const updateGame = db.transaction((id, { displayName, description, maxPlayers, enabled }) => {
-  db.prepare("UPDATE games SET display_name = ?, description = ?, max_players = ?, enabled = ?, updated_at = datetime('now') WHERE id = ?").run(displayName, description || null, maxPlayers, enabled ? 1 : 0, id);
+const updateGame = db.transaction((id, { displayName, description, minPlayers, maxPlayers, matchTimeoutSeconds, enabled }) => {
+  db.prepare("UPDATE games SET display_name = ?, description = ?, min_players = ?, max_players = ?, match_timeout_seconds = ?, enabled = ?, updated_at = datetime('now') WHERE id = ?").run(displayName, description || null, minPlayers, maxPlayers, matchTimeoutSeconds, enabled ? 1 : 0, id);
   const game = findGameById(id);
   recordChange("game.config", game.public_id, gameConfig(game));
   return game;

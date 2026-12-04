@@ -8,7 +8,8 @@ Run with `npm start` (port 5000).
 | --- | --- | --- |
 | `PORT` | `5000` | Port |
 | `ACCOUNT_SERVICE_URL` | `http://localhost:4000` | Account service, used to check developer and player tokens |
-| `PLAY_URL` | `ws://localhost:3000/play` | Realtime server address, shown as each game's endpoint |
+| `CONNECT_URL` | `http://localhost:3000/api/play` | Website address game clients post to, shown as each game's endpoint |
+| `GAME_MANAGER_URL` | `http://localhost:6100` | Game manager, which clients are introduced to |
 | `SERVICE_TOKEN` | development token | Token for the `/internal` endpoints |
 | `TLS_KEY_PATH`, `TLS_CERT_PATH` | none | Serve over HTTPS |
 | `DB_PATH` | `registration.db` | SQLite file |
@@ -20,9 +21,9 @@ Send `Authorization: Bearer <accessToken>` from the account service. Every game 
 | Endpoint | Body | Notes |
 | --- | --- | --- |
 | `GET /v1/games` | | Your games |
-| `POST /v1/games` | `name`, `description`, `maxPlayers`, optional `displayName` | Returns `apiKey` once. Only a SHA-256 hash is stored |
+| `POST /v1/games` | `name`, `description`, `maxPlayers`, optional `displayName`, `minPlayers` (2), `matchTimeoutSeconds` (60) | Returns `apiKey` once. Only a SHA-256 hash is stored |
 | `GET /v1/games/:id` | | |
-| `PATCH /v1/games/:id` | any of `displayName`, `description`, `maxPlayers`, `enabled` | |
+| `PATCH /v1/games/:id` | any of `displayName`, `description`, `minPlayers`, `maxPlayers`, `matchTimeoutSeconds`, `enabled` | |
 | `DELETE /v1/games/:id` | `confirm` (the game's name) | Revokes keys and disables the game |
 | `POST /v1/games/:id/rotate-key` | | Returns the new `apiKey` once. The old key stops working right away |
 | `POST /v1/games/:id/key-copied` | | |
@@ -37,6 +38,6 @@ Send `Authorization: Bearer <accessToken>` from the account service. Every game 
 
 Send `Authorization: Bearer <SERVICE_TOKEN>`.
 
-- `POST /internal/v1/connect` with `gameId`, `key`, and `playerToken` or `ticket`. Used by the realtime server to admit a client. Answers with the game's config and the player, or an error `code`: `NOT_FOUND`, `BAD_KEY`, `GAME_DISABLED`, `PLAYER_AUTH`, `PLAYER_SUSPENDED`, `UNAVAILABLE`.
-- `GET /internal/v1/changes?after=<version>&limit=100` lists changes in order: `game.config`, `game.key_rotated`, `player.status`, `player.deleted`. Poll with the `latest` value from the last response. `?latest=1` returns only the current version.
+- `POST /internal/v1/introduce` with `gameId`, `key`, and `playerToken` or a dashboard test `ticket`. Used by the website when a game client connects. Checks the key, game and player, introduces the client to the game manager and returns its `url` and a single use `ticket`. Errors have a `code`: `NOT_FOUND`, `BAD_KEY`, `GAME_DISABLED`, `PLAYER_AUTH`, `PLAYER_SUSPENDED`, `UNAVAILABLE`.
+- `GET /internal/v1/changes?after=<version>&limit=100` lists changes in order: `game.config` (display name, min and max players, match timeout, enabled, deleted), `game.key_rotated`, `player.status`, `player.deleted`. The game manager reads this. Poll with the `latest` value from the last response. `?latest=1` returns only the current version.
 - `GET /internal/v1/games/:gameId` returns a game's current config.

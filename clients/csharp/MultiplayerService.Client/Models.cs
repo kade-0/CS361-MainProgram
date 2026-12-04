@@ -1,3 +1,5 @@
+using System.Text.Json;
+
 namespace MultiplayerService.Client;
 
 // settings for connecting and reconnecting
@@ -7,30 +9,36 @@ public sealed class MultiplayerClientOptions
     public int MaxReconnectAttempts { get; set; } = 5;
     public TimeSpan MaxReconnectDelay { get; set; } = TimeSpan.FromSeconds(8);
 
-    // how often the client pings the server, and how long it waits for an answer before treating the connection as lost
+    // websocket level keep alive; the sdk also sends heartbeats at the rate the server asks for
     public TimeSpan KeepAliveInterval { get; set; } = TimeSpan.FromSeconds(10);
-    public TimeSpan KeepAliveTimeout { get; set; } = TimeSpan.FromSeconds(20);
+
+    // how long a request (join, cancel, account calls) waits for its reply
+    public TimeSpan RequestTimeout { get; set; } = TimeSpan.FromSeconds(10);
 }
 
-// close codes the server sends when it ends a connection on purpose
+// close codes the game manager sends when it ends a connection on purpose
 public static class CloseCodes
 {
     public const int Normal = 1000;
-    public const int InvalidApiKey = 4001;
-    public const int PlayerNotLoggedIn = 4002;
-    public const int SessionFull = 4003;
-    public const int GameNotFound = 4004;
-    public const int ApiKeyRegenerated = 4005;
+    public const int AuthFailed = 4002;
+    public const int ApiKeyRotated = 4005;
     public const int PlayerSuspended = 4006;
     public const int GameDisabled = 4007;
     public const int TestSessionEnded = 4008;
     public const int PlayerRemoved = 4009;
-    // player login is briefly unavailable; safe to retry
+    // a service is briefly unavailable; safe to retry
     public const int ServiceUnavailable = 4010;
+    // the same player connected from somewhere else
+    public const int SessionReplaced = 4011;
+    // no heartbeat reached the server in time; the session can be resumed
+    public const int HeartbeatTimeout = 4012;
+    public const int UnsupportedVersion = 4013;
+    // the session is gone; the sdk starts a new one
+    public const int SessionExpired = 4014;
 
     public static bool IsFatal(int? code)
     {
-        return code is InvalidApiKey or PlayerNotLoggedIn or SessionFull or GameNotFound or ApiKeyRegenerated or PlayerSuspended or GameDisabled or TestSessionEnded or PlayerRemoved;
+        return code is AuthFailed or ApiKeyRotated or PlayerSuspended or GameDisabled or TestSessionEnded or PlayerRemoved or SessionReplaced or UnsupportedVersion;
     }
 }
 
@@ -42,11 +50,28 @@ public enum ConnectionState
     Reconnecting
 }
 
-// sent with Connected, both for a fresh join and a resumed session
-public sealed record ConnectedEventArgs(string ClientId, int Players, int MaxPlayers, bool Resumed, int MissedMessages);
+// the game's matching rules, from the game manager
+public sealed record GameRules(string GameId, string? DisplayName, int MinPlayers, int MaxPlayers, int MatchTimeoutSeconds);
 
-// sent for join, leave, lost connection and reconnect of other players
-public sealed record PlayerEventArgs(string ClientId, int Players, string? DisplayName);
+public sealed record LobbyMember(string MemberId, string DisplayName, bool Connected);
+
+// a lobby as last seen by this client; States holds each member's latest state by member id
+public sealed record LobbyInfo(string LobbyId, string State, string? Host, IReadOnlyList<LobbyMember> Members, JsonElement States)
+{
+    internal static LobbyInfo From(JsonElement e)
+    {
+        var members = e.GetProperty("members").EnumerateArray()
+            .Select(m => new LobbyMember(m.GetProperty("memberId").GetString()!, m.GetProperty("displayName").GetString()!, m.GetProperty("connected").GetBoolean()))
+            .ToList();
+        return new LobbyInfo(e.GetProperty("lobbyId").GetString()!, e.GetProperty("state").GetString()!, e.GetProperty("host").GetString(), members, e.GetProperty("states").Clone());
+    }
+}
+
+// sent with Connected, both for a new session and a resumed one
+public sealed record ConnectedEventArgs(string SessionId, string MemberId, string DisplayName, bool Resumed, int MissedMessages, LobbyInfo? Lobby);
+
+// sent when another lobby member leaves, drops or comes back; Host is the host after the change
+public sealed record MemberEventArgs(string MemberId, string? Reason, string? Host);
 
 // sent before each reconnect attempt
 public sealed record ReconnectingEventArgs(int Attempt, int MaxAttempts, TimeSpan Delay);
@@ -54,13 +79,19 @@ public sealed record ReconnectingEventArgs(int Attempt, int MaxAttempts, TimeSpa
 // sent once when the client stops for good
 public sealed record DisconnectedEventArgs(int? CloseCode, string? Reason, bool WillReconnect);
 
+// an account service answer, forwarded by the game manager
+public sealed record AccountResult(int Status, JsonElement Data);
+
+// Code is the server's error code, like BAD_KEY, PLAYER_SUSPENDED or ALREADY_QUEUED
 public sealed class MultiplayerException : Exception
 {
     public int? CloseCode { get; }
+    public string? Code { get; }
 
-    public MultiplayerException(string message, int? closeCode = null, Exception? inner = null) : base(message, inner)
+    public MultiplayerException(string message, int? closeCode = null, string? code = null, Exception? inner = null) : base(message, inner)
     {
         CloseCode = closeCode;
+        Code = code;
     }
 }
 

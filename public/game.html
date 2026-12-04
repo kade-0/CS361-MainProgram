@@ -44,7 +44,7 @@
             <input type="text" id="key-hint" class="mono" readonly />
             <label for="game-id">Game ID</label>
             <input type="text" id="game-id" class="mono" readonly />
-            <label for="endpoint">Server endpoint</label>
+            <label for="endpoint">Connect endpoint (the SDK posts here)</label>
             <div class="field-row">
               <input type="text" id="endpoint" class="mono" readonly />
               <button type="button" class="btn-outline" id="copy-endpoint">Copy</button>
@@ -73,8 +73,12 @@
               <input type="text" id="displayName" maxlength="40" required />
               <label for="description">Description</label>
               <input type="text" id="description" maxlength="200" />
+              <label for="minPlayers">Min players to start a match</label>
+              <select id="minPlayers"></select>
               <label for="maxPlayers">Max players per lobby</label>
               <select id="maxPlayers"></select>
+              <label for="matchTimeoutSeconds">Match wait timeout (seconds)</label>
+              <input type="number" id="matchTimeoutSeconds" min="10" max="600" required />
               <label class="check"><input type="checkbox" id="enabled" /> Enabled (players can join)</label>
               <button type="submit">Save settings</button>
             </form>
@@ -142,14 +146,16 @@
       function renderGame() {
         document.title = `${game.name} - Multiplayer Service`;
         $("game-name").textContent = game.displayName;
-        $("game-meta").textContent = `${game.enabled ? "Enabled" : "Disabled"} | Up to ${game.maxPlayers} players per lobby | Registered ${formatDate(game.createdAt)}`;
+        $("game-meta").textContent = `${game.enabled ? "Enabled" : "Disabled"} | ${game.minPlayers} to ${game.maxPlayers} players per lobby | Registered ${formatDate(game.createdAt)}`;
         $("endpoint").value = game.endpoint;
         $("game-id").value = game.gameId;
         $("players-link").href = `/games/${gameId}/players`;
         $("delete-name").textContent = game.name;
         $("displayName").value = game.displayName;
         $("description").value = game.description || "";
+        $("minPlayers").value = game.minPlayers;
         $("maxPlayers").value = game.maxPlayers;
+        $("matchTimeoutSeconds").value = game.matchTimeoutSeconds;
         $("enabled").checked = game.enabled;
         renderKey();
         renderSteps();
@@ -173,11 +179,12 @@
         $("test-btn").textContent = "Run again";
         if (ws && ws.readyState <= WebSocket.OPEN) ws.close(1000);
       }
-      const CLOSE_TEXT = {
-        4001: "Could not connect. Check that the API key is correct.",
-        4003: "Could not connect. The lobby is full.",
-        4007: "Could not connect. The game is disabled."
+      const FAIL_TEXT = {
+        BAD_KEY: "Could not connect. Check that the API key is correct.",
+        GAME_DISABLED: "Could not connect. The game is disabled.",
+        UNAVAILABLE: "Could not connect. A service is unavailable, try again shortly."
       };
+      // same steps as the sdk: introduce through the website, then authenticate with the game manager
       async function runTest() {
         const key = $("test-key").value.trim();
         if (!key) return setStatus("Paste your API key to run a test.", "fail");
@@ -190,8 +197,16 @@
           setStatus(ticket.data.error, "fail");
           return finishTest(null);
         }
-        logLine("Opening connection");
-        const ws = new WebSocket(`${game.endpoint}?key=${encodeURIComponent(key)}&test=1&ticket=${ticket.data.ticket}`);
+        logLine("Checking API key");
+        const res = await fetch(game.endpoint, { method: "POST", headers: { "Content-Type": "application/json", "X-Api-Key": key }, body: JSON.stringify({ ticket: ticket.data.ticket }) });
+        const intro = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          logLine(intro.error || `Request failed (${res.status})`);
+          setStatus(FAIL_TEXT[intro.code] || "Could not connect.", "fail");
+          return finishTest(null);
+        }
+        logLine("API key accepted, opening connection to the game manager");
+        const ws = new WebSocket(intro.url);
         let done = false;
         const timer = setTimeout(() => {
           if (done) return;
@@ -202,16 +217,16 @@
         }, 10000);
         ws.onmessage = e => {
           const msg = JSON.parse(e.data);
-          if (msg.type === "welcome") {
-            logLine("API key accepted");
-            ws.send(JSON.stringify({ type: "ping", t: performance.now() }));
+          if (msg.type === "hello") ws.send(JSON.stringify({ v: 1, type: "auth", ticket: intro.ticket }));
+          if (msg.type === "authed") {
+            logLine("Authenticated");
+            ws.send(JSON.stringify({ v: 1, type: "ping", id: "test", t: performance.now() }));
           }
           if (msg.type === "pong") {
             const ms = Math.round(performance.now() - msg.t);
-            const clients = msg.players === 1 ? "1 client" : `${msg.players} clients`;
             done = true;
             logLine(`Connected (${ms} ms)`);
-            setStatus(`● Connected: ${ms} ms, ${clients}`, "ok");
+            setStatus(`● Connected: ${ms} ms`, "ok");
             game.tested = true;
             renderSteps();
             finishTest(ws, timer);
@@ -222,7 +237,7 @@
           if (done) return;
           done = true;
           logLine(`Connection closed (code ${e.code})`);
-          setStatus(CLOSE_TEXT[e.code] || "Could not connect.", "fail");
+          setStatus("Could not connect.", "fail");
           finishTest(ws, timer);
         };
       }
@@ -257,7 +272,7 @@
       async function saveSettings(e) {
         e.preventDefault();
         showError("");
-        const body = { displayName: $("displayName").value, description: $("description").value, maxPlayers: Number($("maxPlayers").value), enabled: $("enabled").checked };
+        const body = { displayName: $("displayName").value, description: $("description").value, minPlayers: Number($("minPlayers").value), maxPlayers: Number($("maxPlayers").value), matchTimeoutSeconds: Number($("matchTimeoutSeconds").value), enabled: $("enabled").checked };
         const { ok, data } = await api(`/api/games/${gameId}`, { method: "PATCH", body });
         if (!ok) return showError(data.error);
         game = { ...game, ...data };
@@ -273,7 +288,10 @@
         $("delete-error").hidden = false;
       }
       function setupEvents() {
-        for (let n = 2; n <= 16; n++) $("maxPlayers").add(new Option(n, n));
+        for (let n = 2; n <= 16; n++) {
+          $("minPlayers").add(new Option(n, n));
+          $("maxPlayers").add(new Option(n, n));
+        }
         $("copy-key").addEventListener("click", copyKey);
         $("copy-endpoint").addEventListener("click", e => copyText(game.endpoint, e.target));
         $("regen-btn").addEventListener("click", () => $("regen-dialog").showModal());
